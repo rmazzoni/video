@@ -2,10 +2,10 @@
 
 Production sheet for **Roma, sottovoce** / **Rome, Softly**. The
 narration runs from the founding of the Republic toward Byzantium, with
-quiet parallels to the United States. The Italian episode is recorded
-in Roberto's voice. The English episode reuses the same pictures and is
-dubbed later with the cloned voice. Videos are about two to two and a
-half hours, meant to be listened to while falling asleep.
+quiet parallels to the United States. Both languages use the same pictures. Each is spoken by the Qwen clone
+from its own reference clip: `Campione Italiano 1.wav` and `Campione
+inglese 1.wav`. Videos are about two to two and a half hours, meant to
+be listened to while falling asleep.
 
 The words to paste are in `docs/rome_softly_master_prompt.md`. Episode 1
 Chapter 1 is in `docs/rome_softly_ep01_ch01.md`. This file is how those
@@ -30,7 +30,7 @@ differs, the episode is not in series.
 | Seeds per beat | Two candidates on a new plate. Keep one. Do not keep both |
 | Clip engine | Ken Burns, slow pan and zoom. No SVD, no image-to-video |
 | Hold | About 45–60 seconds. The last ten minutes may hold a night plate longer |
-| Voice | Italian master: the recorded voice, mounted after the stills. English: the Qwen clone, same pictures, later |
+| Voice | Qwen clone. Italian reference `Campione Italiano 1.wav`. English reference `Campione inglese 1.wav`. Same pictures |
 
 FLUX Dev is the standby if a night of HiDream is too slow. Do not mix
 Dev plates and HiDream plates in one episode or across the library.

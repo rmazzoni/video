@@ -45,7 +45,16 @@ DEFAULT_APP_PREFS = {
     "recent": [],
     "reference_wav": "",
     "reference_transcript": "",
+    "reference_wav_it": "",
+    "reference_transcript_it": "",
+    "reference_wav_en": "",
+    "reference_transcript_en": "",
     "checkpoint": "",
+}
+
+_REFERENCE_FIELDS = {
+    "Italian": ("reference_wav_it", "reference_transcript_it"),
+    "English": ("reference_wav_en", "reference_transcript_en"),
 }
 
 
@@ -65,6 +74,63 @@ def normalize_language(value: str) -> str:
 
 def language_suffix(language: str) -> str:
     return "it" if normalize_language(language) == "Italian" else "en"
+
+
+def _transcript_is_italian(text: str) -> bool:
+    sample = str(text or "")
+    if any(char in sample for char in "àèéìòùÀÈÉÌÒÙ"):
+        return True
+    lowered = sample.lower()
+    return any(word in lowered for word in (" nelle ", " della ", " che ", " città"))
+
+
+def voice_reference(prefs: dict, language: str) -> Tuple[str, str]:
+    """Reference clip and transcript for one spoken language.
+
+    A language-specific pair wins. The older single clip is used only when
+    that language has neither a path nor a transcript.
+    """
+    chosen = normalize_language(language)
+    wav_key, text_key = _REFERENCE_FIELDS[chosen]
+    source = prefs or {}
+    wav = str(source.get(wav_key) or "").strip()
+    text = str(source.get(text_key) or "").strip()
+    if wav or text:
+        return wav, text
+    for other, (other_wav_key, other_text_key) in _REFERENCE_FIELDS.items():
+        if other == chosen:
+            continue
+        if str(source.get(other_wav_key) or "").strip() or str(source.get(other_text_key) or "").strip():
+            return "", ""
+    return (
+        str(source.get("reference_wav") or "").strip(),
+        str(source.get("reference_transcript") or "").strip(),
+    )
+
+
+def store_voice_reference(prefs: dict, language: str, wav: str, text: str) -> dict:
+    """Remember one language's clip. The legacy fields follow that language."""
+    updated = dict(prefs or {})
+    chosen = normalize_language(language)
+    wav_key, text_key = _REFERENCE_FIELDS[chosen]
+    updated[wav_key] = str(wav or "").strip()
+    updated[text_key] = str(text or "").strip()
+    updated["reference_wav"] = updated[wav_key]
+    updated["reference_transcript"] = updated[text_key]
+    return updated
+
+
+def _adopt_legacy_reference(prefs: dict) -> None:
+    if str(prefs.get("reference_wav_it") or "").strip() or str(prefs.get("reference_wav_en") or "").strip():
+        return
+    wav = str(prefs.get("reference_wav") or "").strip()
+    text = str(prefs.get("reference_transcript") or "").strip()
+    if not wav and not text:
+        return
+    language = "Italian" if _transcript_is_italian(text) else "English"
+    wav_key, text_key = _REFERENCE_FIELDS[language]
+    prefs[wav_key] = wav
+    prefs[text_key] = text
 
 
 def resolve_seed_offsets(value) -> List[int]:
@@ -410,6 +476,7 @@ def load_app_prefs(config_dir: str) -> dict:
     prefs.update({key: loaded.get(key, prefs[key]) for key in prefs})
     recent = loaded.get("recent", [])
     prefs["recent"] = [path for path in recent if isinstance(path, str)] if isinstance(recent, list) else []
+    _adopt_legacy_reference(prefs)
     return prefs
 
 

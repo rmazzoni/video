@@ -29,8 +29,12 @@ from sleepy.chapter import (
     image_prompt_map,
     is_sleepy_project,
     lightbox_cards,
+    load_app_prefs,
     load_episode_settings,
     load_scenes,
+    save_app_prefs,
+    store_voice_reference,
+    voice_reference,
     load_stills,
     narration_path,
     parse_image_script,
@@ -767,7 +771,7 @@ class SleepyPanelTests(unittest.TestCase):
     def test_dubbing_tab_has_the_main_commands(self):
         os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
         import yaml
-        from PyQt6.QtWidgets import QApplication, QPushButton
+        from PyQt6.QtWidgets import QApplication, QLabel, QPushButton
         from ui.pipeline_controller import PipelineController
         from ui.sleepy_dubbing import rate_percent, speed_badge_text
         from ui.sleepy_panel import SleepyPanel
@@ -811,6 +815,16 @@ class SleepyPanelTests(unittest.TestCase):
             self.assertEqual(set(dubbing._editors), {1, 2})
             self.assertEqual(dubbing._editors[1].toPlainText(), "The river was quiet.")
             self.assertFalse(dubbing._dirty[1])
+            panel.resize(900, 600)
+            panel.show()
+            for index in range(panel.inner_tabs.count()):
+                if panel.inner_tabs.tabText(index) == "Dubbing":
+                    panel.inner_tabs.setCurrentIndex(index)
+            app.processEvents()
+            self.assertGreater(dubbing._cards[1].geometry().height(), 40)
+            self.assertGreater(dubbing._editors[1].geometry().height(), 40)
+            card_labels = [label.text() for label in dubbing._cards[1].findChildren(QLabel)]
+            self.assertNotIn("The river was quiet.", card_labels)
             card_buttons = [
                 button.text() for button in dubbing._cards[1].findChildren(QPushButton)
             ]
@@ -843,6 +857,33 @@ class SleepyPanelTests(unittest.TestCase):
             self.assertTrue(dubbing._dirty[1])
         panel.deleteLater()
         app.processEvents()
+
+
+class VoiceReferenceTests(unittest.TestCase):
+    def test_each_language_keeps_its_own_clip(self):
+        prefs = store_voice_reference({}, "Italian", r"F:\it.wav", "Nelle ore silenziose.")
+        prefs = store_voice_reference(prefs, "English", r"F:\en.wav", "In the quiet hours.")
+        self.assertEqual(voice_reference(prefs, "Italian"), (r"F:\it.wav", "Nelle ore silenziose."))
+        self.assertEqual(voice_reference(prefs, "English"), (r"F:\en.wav", "In the quiet hours."))
+        self.assertEqual(prefs["reference_wav"], r"F:\en.wav")
+
+    def test_legacy_english_clip_is_adopted_on_load(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = os.path.join(folder, "sleepy.yaml")
+            path_file = Path(path)
+            path_file.write_text(
+                "reference_wav: F:/old.wav\n"
+                "reference_transcript: In the quiet hours before dawn.\n"
+                "checkpoint: ''\n",
+                encoding="utf-8",
+            )
+            loaded = load_app_prefs(folder)
+            self.assertEqual(voice_reference(loaded, "English")[0], "F:/old.wav")
+            self.assertEqual(voice_reference(loaded, "Italian"), ("", ""))
+            save_app_prefs(folder, loaded)
+            again = load_app_prefs(folder)
+            self.assertEqual(again["reference_wav_en"], "F:/old.wav")
+            self.assertEqual(again["reference_transcript_en"], "In the quiet hours before dawn.")
 
 
 if __name__ == "__main__":

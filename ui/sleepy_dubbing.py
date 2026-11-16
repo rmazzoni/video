@@ -490,6 +490,8 @@ class SleepyDubbingTab(QWidget):
         scroll.setWidget(self._cards_widget)
         self._scroll = scroll
         root.addWidget(scroll, 1)
+        # The source line used to give this list a height-for-width. Without it,
+        # the scroll area shrinks the list to the viewport and every card to 0.
         self._update_dub_btn()
         self._update_save_btn()
 
@@ -589,6 +591,23 @@ class SleepyDubbingTab(QWidget):
         self._rates = {}
         self._bookmarks = {}
         self._selected_sid = None
+        self._cards_widget.setMinimumHeight(0)
+
+    def _fit_cards(self) -> None:
+        """Keep every card at its own height inside the scroll area."""
+        for card in self._cards.values():
+            card_layout = card.layout()
+            if card_layout is None:
+                continue
+            card_layout.activate()
+            hint = max(0, card_layout.sizeHint().height())
+            if card.minimumHeight() != hint:
+                card.setMinimumHeight(hint)
+        layout = self._cards_layout
+        layout.activate()
+        height = max(0, layout.sizeHint().height())
+        if self._cards_widget.minimumHeight() != height:
+            self._cards_widget.setMinimumHeight(height)
 
     def _populate(self, scenes: list, existing: dict = None, from_disk: bool = False) -> None:
         existing = existing or {}
@@ -621,6 +640,8 @@ class SleepyDubbingTab(QWidget):
         self._has_unsaved = not from_disk
         self._update_save_btn()
         self._update_dub_btn()
+        self._fit_cards()
+        QTimer.singleShot(0, self._fit_cards)
 
     def _add_card(self, scene_id: int, original: str, entry: dict) -> None:
         dubbed = entry.get("dubbed")
@@ -702,17 +723,9 @@ class SleepyDubbingTab(QWidget):
         header.addWidget(preview)
         layout.addLayout(header)
 
-        original_label = QLabel(original)
-        original_label.setWordWrap(True)
-        original_label.setStyleSheet(
-            "color:#5a6470; font-size:12px; background:#131118; "
-            "border:1px solid #2a2830; border-radius:2px; padding:4px;"
-        )
-        layout.addWidget(original_label)
-
         editor = QPlainTextEdit()
         editor.setPlainText(dubbed)
-        editor.setPlaceholderText("Enter dubbed / translated text here…")
+        editor.setPlaceholderText("Spoken line…")
         editor.setMinimumHeight(70)
         editor.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         editor.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
@@ -726,6 +739,7 @@ class SleepyDubbingTab(QWidget):
             target = max(70, document_height + chrome)
             if edit.height() != target:
                 edit.setFixedHeight(target)
+            self._fit_cards()
 
         def _on_resize(event, edit=editor, resize=_resize):
             QPlainTextEdit.resizeEvent(edit, event)

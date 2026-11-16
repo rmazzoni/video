@@ -51,6 +51,8 @@ from sleepy.chapter import (
     lightbox_cards,
     load_app_prefs,
     load_episode_settings,
+    store_voice_reference,
+    voice_reference,
     load_scenes,
     load_stills,
     narration_path,
@@ -326,6 +328,7 @@ class SleepyPanel(QWidget):
         self._scenes: list = []
         self._stills: list = []
         self._shown_language = "Italian"
+        self._voice_language = "Italian"
         self._editing_index = None
         self._loading = False
         self._busy = False
@@ -635,8 +638,9 @@ class SleepyPanel(QWidget):
         layout = QVBoxLayout(page)
         layout.addWidget(self._heading("Cloned voice"))
         note = QLabel(
-            "Qwen3-TTS 1.7B-Base, in the voice environment, for Italian and English. "
-            "Both languages use your reference clip. Speak does nothing until that clip "
+            "Qwen3-TTS 1.7B-Base, in the voice environment. "
+            "Italian and English each use their own reference clip. "
+            "Switching language shows that clip. Speak does nothing until the clip "
             "and its transcript are set. A checkpoint folder is optional and empty until you train one. "
             "Do not generate stills while the voice is loaded."
         )
@@ -644,10 +648,10 @@ class SleepyPanel(QWidget):
         layout.addWidget(note)
 
         ref_row = QHBoxLayout()
-        ref_row.addWidget(QLabel("Reference clip"))
+        self._ref_heading = QLabel("Italian reference clip")
+        ref_row.addWidget(self._ref_heading)
         self._ref_path = QLineEdit()
         self._ref_path.setPlaceholderText("Your recording, wav or mp3")
-        self._ref_path.setText(str(self._prefs.get("reference_wav") or ""))
         ref_row.addWidget(self._ref_path, 1)
         browse_ref = QPushButton("Browse")
         browse_ref.clicked.connect(self._browse_ref)
@@ -657,9 +661,9 @@ class SleepyPanel(QWidget):
         layout.addWidget(QLabel("Transcript of that clip, word for word"))
         self._ref_text = QPlainTextEdit()
         self._ref_text.setPlaceholderText("The exact words spoken in the reference clip.")
-        self._ref_text.setPlainText(str(self._prefs.get("reference_transcript") or ""))
         self._ref_text.setMaximumHeight(80)
         layout.addWidget(self._ref_text)
+        self._apply_voice_reference(self._voice_language)
 
         ckpt_row = QHBoxLayout()
         ckpt_row.addWidget(QLabel("Checkpoint"))
@@ -785,9 +789,25 @@ class SleepyPanel(QWidget):
         current["language"] = self._language_value()
         save_episode_settings(self._project, current)
 
+    def _capture_voice_reference(self) -> None:
+        language = self._voice_language or self._language_value()
+        self._prefs = store_voice_reference(
+            self._prefs,
+            language,
+            self._ref_path.text(),
+            self._ref_text.toPlainText(),
+        )
+
+    def _apply_voice_reference(self, language: str) -> None:
+        chosen = normalize_language(language)
+        wav, text = voice_reference(self._prefs, chosen)
+        self._voice_language = chosen
+        self._ref_heading.setText(f"{chosen} reference clip")
+        self._ref_path.setText(wav)
+        self._ref_text.setPlainText(text)
+
     def _save_voice_prefs(self) -> None:
-        self._prefs["reference_wav"] = self._ref_path.text().strip()
-        self._prefs["reference_transcript"] = self._ref_text.toPlainText().strip()
+        self._capture_voice_reference()
         self._prefs["checkpoint"] = self._checkpoint.text().strip()
         if self._project:
             self._prefs = remember_project(self._prefs, self._project)
@@ -814,6 +834,8 @@ class SleepyPanel(QWidget):
         if self._loading:
             return
         new_language = self._language_value()
+        self._capture_voice_reference()
+        self._apply_voice_reference(new_language)
         if self._project and self._shown_language and self._shown_language != new_language:
             write_text(
                 narration_path(self._project, self._shown_language),
@@ -1005,6 +1027,7 @@ class SleepyPanel(QWidget):
             save_stills(self._project, self._stills)
             self._save_episode_from_form()
             self._dubbing.save(quiet=True)
+        self._capture_voice_reference()
         self._project = path
         self._prefs = remember_project(self._prefs, path)
         save_app_prefs(self._config_dir, self._prefs)
@@ -1016,6 +1039,7 @@ class SleepyPanel(QWidget):
         self._set_language(str(settings["language"]))
         self._loading = False
         self._shown_language = normalize_language(str(settings["language"]))
+        self._apply_voice_reference(self._shown_language)
         self._load_script()
         self._scenes = load_scenes(path)
         stored = load_stills(path)

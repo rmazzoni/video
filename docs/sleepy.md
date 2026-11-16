@@ -40,7 +40,7 @@ Two different config directories:
 
 | Path | What it is |
 | --- | --- |
-| `F:\VID\config\sleepy.yaml` | The running app’s Sleepy prefs: last episode, up to 8 recent paths, reference clip, transcript, optional checkpoint |
+| `F:\VID\config\sleepy.yaml` | The running app’s Sleepy prefs: last episode, up to 8 recent paths, one reference clip and transcript per language, optional checkpoint |
 | `F:\VID\src\config\project_profiles.yaml` | Chapter locks. Sleepy lists keys that start with `rome_softly` |
 | `F:\VID\src\config\settings.yaml` | Not the file the running app loads |
 
@@ -78,7 +78,7 @@ Update Italian Word and Add English Word read a `.docx` only. A `.doc` is refuse
 
 Split is what moves the pictures. It writes `scenes.yaml`, fills empty still prompts from the script, and keeps a prompt already typed for that scene id. If English is showing and Italian already owns the pictures, Split saves the English text and leaves the picture scenes on Italian. Speaking English later requires the same scene count.
 
-**Dubbing.** The same commands as Main’s Dubbing tab: Load from Scenes, Save Dubbing, Dub All, Redub All, Play, Speed, Voice, Export Word, Find / Replace, Italian and English spell check, DeepL, a bookmark, and a per-scene play button. Each card shows the scene narration and an editable spoken line. Save writes `output/dubbing.yaml`. Dub All, Redub All, and the scene play button speak with the Qwen clone, then apply Speed, and write `output/audio/scene_NNN.mp3`. The Voice box is Italian or English for that clone. It is not an Edge voice. Load from Scenes again after Split when the scene list has changed.
+**Dubbing.** The same commands as Main’s Dubbing tab: Load from Scenes, Save Dubbing, Dub All, Redub All, Play, Speed, Voice, Export Word, Find / Replace, Italian and English spell check, DeepL, a bookmark, and a per-scene play button. Each card is the spoken line only. The read-only source line from Main is omitted, because a Sleepy episode speaks one language. Save writes `output/dubbing.yaml`. Dub All, Redub All, and the scene play button speak with the Qwen clone, then apply Speed, and write `output/audio/scene_NNN.mp3`. The Voice box is Italian or English for that clone. It is not an Edge voice. Load from Scenes again after Split when the scene list has changed.
 
 **Stills.** Headed “Final stills”. One row per still: `Scene NNN · still N`. The scene narration is read-only. The English prompt is editable. Generate this still paints the prompt in the box and shows it on the right. Generate final stills paints every still that already has a prompt and skips the empty ones. Replace existing stills applies to the batch only. Generate this still always replaces that one file. Add still adds another beat for the same scene, sharing the narration. Remove still, when it is an extra beat, deletes the row and deletes the PNG. The last beat of a scene is cleared, not removed.
 
@@ -86,7 +86,7 @@ If a prompt has no Rome Softly ending, the flat City ending is added at paint ti
 
 **Lightbox.** One card per picture, including pictures that are not painted yet. The text beside the frame is the `[IMMAGINE]` caption, not the narration. A painted file appears only while that still is still in the list. Click a painted image to open it. The status line is `N pictures. M painted.`
 
-**Voice.** Reference clip (wav, mp3, flac, or m4a), the transcript of that clip word for word, and an optional checkpoint folder. Speak this language. Speak again replaces audio even when the text has not changed. Speak does nothing until the clip and the transcript are both set. There is no stand-in voice and no public demo clip.
+**Voice.** One reference clip per language (wav, mp3, flac, or m4a), the transcript of that clip word for word, and an optional checkpoint folder. The clip on screen is the one for the language selected at the top. Speak this language. Speak again replaces audio even when the text has not changed. Speak does nothing until that language’s clip and transcript are both set. There is no stand-in voice and no public demo clip.
 
 **Final.** Make final video. Open final video. The note on the tab is the motion and mix lock below. The video is refused until every prompted still has a file on disk, and until each scene has an mp3.
 
@@ -251,9 +251,9 @@ Episode 1’s sheet is 97 cards. Scenes 1–5 have a painted still. The mistaken
 
 ## 11. Voice standard
 
-Italian first. English later, on the same pictures, with the same clone.
+Italian and English use the same pictures. Each language is spoken by its own clone reference.
 
-The clone is Qwen3-TTS 1.7B-Base, zero-shot from Roberto’s own reference clip plus a word-for-word transcript. A fine-tune checkpoint is optional and stays empty until one is trained. Training has not been started. Do not point the reference at the public demo `clone.wav`.
+The clone is Qwen3-TTS 1.7B-Base, zero-shot from Roberto’s reference clip for that language, plus a word-for-word transcript. Italian is `F:\VID\voice\samples\Campione Italiano 1.wav`. English is `F:\VID\voice\samples\Campione inglese 1.wav`. A fine-tune checkpoint is optional and stays empty until one is trained. Training has not been started. Do not point either reference at the public demo `clone.wav`.
 
 Contract per scene: one `scene_NNN.mp3` and one duration in `timings.yaml`. Audio is 192 kbps. If the text has not changed, Speak skips that scene unless Speak again is checked.
 
@@ -307,7 +307,7 @@ Chapter lock `rome_softly_ch01`. Language Italian. Seed 42. Scenes on disk: 97 i
 
 The Italian source is the image script in `input/narration_it.txt`. A newer Word file is loaded with Update Italian Word, then Split. Split is what replaces the scene list. Update alone does not.
 
-Reference clip, transcript, and checkpoint in `F:\VID\config\sleepy.yaml` are empty. Speak will refuse until the real recording is set.
+The Italian and English reference clips are set in `F:\VID\config\sleepy.yaml`. The checkpoint field stays empty. Speak refuses a language whose clip or transcript is missing.
 
 ## 15. What was considered and not built
 
