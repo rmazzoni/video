@@ -662,7 +662,7 @@ class SleepyPanelTests(unittest.TestCase):
         )
         window_source = Path("ui/main_window.py").read_text(encoding="utf-8")
         self.assertIn('self.mode_tabs.addTab(self.tabs, "Main")', window_source)
-        self.assertIn('self.mode_tabs.addTab(self.sleepy_panel, "Sleepy")', window_source)
+        self.assertIn('self.mode_tabs.addTab(self.sleepy_panel, "Clone")', window_source)
         panel_source = Path("ui/sleepy_panel.py").read_text(encoding="utf-8")
         self.assertIn("italian_docx", panel_source)
         self.assertIn("profile_key", panel_source)

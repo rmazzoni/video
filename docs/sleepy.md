@@ -12,7 +12,7 @@ When those papers disagree with this file on motion, canvas size, or how many pi
 
 ## 1. What Sleepy is
 
-Sleepy is not a second program. It is the outer tab **Sleepy** next to **Main** in the existing VID window (`main.py`). One editorial app, one pipeline, one ComfyUI. The only separate environment is the cloned voice, which runs in its own Python install so the Qt process never imports `qwen_tts`.
+Sleepy is not a second program. Its outer tab, next to **Main**, is now labeled **Clone**. The Rome Softly series this file describes is shelved. The work on this tab is the voice clone: Italian first, then English. One editorial app, one pipeline, one ComfyUI. The cloned voice runs in its own Python install so the Qt process never imports `qwen_tts`.
 
 Main is unchanged. Sleepy never calls `set_project_path`, `update_setting`, or `save_settings`. Its picture and mix locks travel as `extra_config` for that run only. Main loudness stays −17 LUFS / −1 dBTP. Main Ken Burns stays the 12-second move. Main still offers several image models and three seed neighbours.
 
@@ -315,7 +315,7 @@ The style guide and the voice brief contain work this app does not do. Leaving t
 
 | Proposal | Decision |
 | --- | --- |
-| A second application | No. One VID app, outer tabs Main and Sleepy |
+| A second application | No. One VID app, outer tabs Main and Clone |
 | 2–4 draft candidates per still | No. One seed, straight to final |
 | Pan and zoom of 5–10%, two or three moves per image, a change every 30–60 seconds | No. One 3–5% drift for the whole clip |
 | Parallax on about one image in five | No |

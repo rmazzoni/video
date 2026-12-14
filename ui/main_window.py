@@ -305,7 +305,7 @@ class MainWindow(QMainWindow):
         self.mode_tabs.tabBar().setObjectName("modeTabBar")
         self.mode_tabs.addTab(self.tabs, "Main")
         self.sleepy_panel = SleepyPanel(self.controller)
-        self.mode_tabs.addTab(self.sleepy_panel, "Sleepy")
+        self.mode_tabs.addTab(self.sleepy_panel, "Clone")
         self.mode_tabs.currentChanged.connect(self._on_mode_changed)
         layout.addWidget(self.mode_tabs)
 
@@ -323,7 +323,7 @@ class MainWindow(QMainWindow):
         self._wire_signals()
 
         def _ctrl_s():
-            if self.mode_tabs.tabText(self.mode_tabs.currentIndex()) == "Sleepy":
+            if self.mode_tabs.tabText(self.mode_tabs.currentIndex()) == "Clone":
                 self.sleepy_panel.save_all()
                 return
             tab_title = self.tabs.tabText(self.tabs.currentIndex())
@@ -336,7 +336,7 @@ class MainWindow(QMainWindow):
         QShortcut(QKeySequence("Ctrl+S"), self).activated.connect(_ctrl_s)
 
         def _ctrl_b():
-            if self.mode_tabs.tabText(self.mode_tabs.currentIndex()) == "Sleepy":
+            if self.mode_tabs.tabText(self.mode_tabs.currentIndex()) == "Clone":
                 titles = self.sleepy_panel.inner_tabs
                 if titles.tabText(titles.currentIndex()) == "Dubbing":
                     self.sleepy_panel._dubbing.goto_next_bookmark()
@@ -7885,8 +7885,8 @@ class MainWindow(QMainWindow):
         QCoreApplication.quit()
 
     def _on_mode_changed(self, index: int) -> None:
-        if self.mode_tabs.tabText(index) == "Sleepy":
-            self.setWindowTitle("AI Cinematic Video Pipeline — Sleepy")
+        if self.mode_tabs.tabText(index) == "Clone":
+            self.setWindowTitle("AI Cinematic Video Pipeline — Clone")
         else:
             self.setWindowTitle("AI Cinematic Video Pipeline")
 
