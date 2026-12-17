@@ -62,9 +62,9 @@ class VIDPipelineConfig:
     def INPUT_TYPES(cls):
         return {
             "required": {
-                "project_path": ("STRING", {"default": "F:/VID/projects/project"}),
-                "source_dir": ("STRING", {"default": "F:/VID/src"}),
-                "prompt_profiles_dir": ("STRING", {"default": "F:/VID/src/config/prompt_profiles"}),
+                "project_path": ("STRING", {"default": "D:/VID/projects/project"}),
+                "source_dir": ("STRING", {"default": "D:/VID/src"}),
+                "prompt_profiles_dir": ("STRING", {"default": "D:/VID/src/config/prompt_profiles"}),
                 "ollama_model": ("STRING", {"default": "qwen3:8b"}),
                 "ollama_host": ("STRING", {"default": "http://localhost:11434"}),
                 "max_visual_beats": ("INT", {"default": 3, "min": 1, "max": 8}),
@@ -86,7 +86,7 @@ class VIDPipelineConfig:
                 "fps": ("INT", {"default": 8, "min": 1, "max": 120}),
                 "num_frames": ("INT", {"default": 14, "min": 1}),
                 "motion_bucket_id": ("INT", {"default": 127, "min": 1, "max": 255}),
-                "tts_voice": ("STRING", {"default": "it-IT-DiegoNeural"}),
+                "tts_voice": ("STRING", {"default": "voxcpm2-it"}),
                 "tts_rate": ("STRING", {"default": "+0%"}),
                 "tts_pitch": ("STRING", {"default": "+0Hz"}),
                 "tts_volume": ("STRING", {"default": "+0%"}),

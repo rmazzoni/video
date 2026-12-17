@@ -107,11 +107,20 @@ EDGE_TTS_VOICES: List[Tuple[str, str, str]] = [
 
 
 def voice_locale(voice: str) -> str:
-    """Return the BCP-47 locale prefix of an Edge TTS short name (e.g. en-US)."""
+    """Return the BCP-47 locale prefix of a narration voice (e.g. en-US)."""
+    from narration.voxcpm_voice import VOICE_ID
+    if str(voice or "").strip() == VOICE_ID:
+        return "it-IT"
     parts = [p for p in str(voice or "").split("-") if p]
     if len(parts) >= 2:
         return f"{parts[0]}-{parts[1]}"
     return "it-IT"
+
+
+def narration_voice_choices():
+    """Italian clone first, then the Edge TTS catalogue."""
+    from narration.voxcpm_voice import VOICE_ID, VOICE_LABEL
+    return [(VOICE_LABEL, VOICE_ID, "Male"), *EDGE_TTS_VOICES]
 
 
 _TTS_PREVIEW_BY_LOCALE = {
@@ -123,6 +132,9 @@ _TTS_PREVIEW_BY_LOCALE = {
 
 def preview_text_for_voice(voice: str) -> str:
     """Sample sentence in the same language as *voice*, for the Settings preview."""
+    from narration.voxcpm_voice import PREVIEW_TEXT, VOICE_ID
+    if str(voice or "").strip() == VOICE_ID:
+        return PREVIEW_TEXT
     locale = voice_locale(voice)
     text = _TTS_PREVIEW_BY_LOCALE.get(locale)
     if text:

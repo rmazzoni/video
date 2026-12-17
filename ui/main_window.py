@@ -1443,12 +1443,13 @@ class MainWindow(QMainWindow):
         form.addRow("Audio fade out", self.fade_out_input)
 
         form.addRow(QLabel(""))  # spacer
-        form.addRow(QLabel("── Narration TTS (Edge TTS) ──"))
+        form.addRow(QLabel("── Narration voice ──"))
 
         self.tts_voice_input = QComboBox()
         self._populate_tts_voice_combo(self.tts_voice_input)
         self.tts_voice_input.setToolTip(
-            "Voice used for narration synthesis. Italian, US English, and UK English."
+            "Italian narration is the VoxCPM2 clone (Roberto) on the 4080 SUPER. "
+            "English stays on Edge TTS."
         )
         self.tts_voice_input.currentIndexChanged.connect(self._on_tts_voice_changed)
 
@@ -1477,14 +1478,14 @@ class MainWindow(QMainWindow):
         self.tts_pitch_input.setRange(-20, 20)
         self.tts_pitch_input.setValue(0)
         self.tts_pitch_input.setSuffix(" Hz")
-        self.tts_pitch_input.setToolTip("Pitch offset in Hz")
+        self.tts_pitch_input.setToolTip("Pitch offset in Hz. Edge voices only.")
         form.addRow("TTS pitch", self.tts_pitch_input)
 
         self.tts_volume_input = QSpinBox()
         self.tts_volume_input.setRange(-50, 50)
         self.tts_volume_input.setValue(0)
         self.tts_volume_input.setSuffix("%")
-        self.tts_volume_input.setToolTip("Volume offset")
+        self.tts_volume_input.setToolTip("Volume offset. Edge voices only.")
         form.addRow("TTS volume", self.tts_volume_input)
 
         form.addRow(QLabel(""))  # spacer
@@ -3303,8 +3304,8 @@ class MainWindow(QMainWindow):
             QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon
         )
         self._dub_voice_input.setToolTip(
-            "Narration voice (Edge TTS). Italian, US English, and UK English. "
-            "Same list as Settings."
+            "Italian narration is the VoxCPM2 clone and renders on the 4080 SUPER. "
+            "English stays on Edge TTS. Same list as Settings."
         )
         self._dub_voice_input.currentIndexChanged.connect(self._on_tts_voice_changed)
 
@@ -6951,6 +6952,205 @@ class MainWindow(QMainWindow):
 
     # ── Per-segment preview ───────────────────────────────────────────────────
 
+    def _on_italian_progress(self, message: str) -> None:
+        if hasattr(self, "_dub_status_label"):
+            self._dub_status_label.setText(message)
+        if not hasattr(self, "_dub_progress") or not message.startswith("Spoke scene"):
+            return
+        try:
+            index, total = message.rsplit("(", 1)[1].rstrip(")").split("/")
+            self._dub_progress.setValue(int(int(index) / max(int(total), 1) * 100))
+        except (ValueError, IndexError):
+            return
+
+    def _start_voxcpm_job(
+        self,
+        scenes: list,
+        output_dir: str,
+        timings_path: str,
+        replace: bool,
+        on_success,
+        on_failure,
+        on_progress=None,
+    ) -> bool:
+        """Speak Italian in the voice process. This window does not load the model."""
+        from narration.voxcpm_voice import VoiceCancelled, VoiceRun, synthesize_scenes, validate_request
+
+        thread = getattr(self, "_vox_thread", None)
+        if thread is not None and thread.isRunning():
+            on_failure("The Italian voice is already speaking.")
+            return False
+        try:
+            validate_request()
+        except Exception as exc:
+            on_failure(str(exc))
+            return False
+        if not self.controller.reserve_gpu("voxcpm-it"):
+            owner = self.controller.gpu_owner() or "a pipeline run"
+            on_failure(
+                f"The 4080 SUPER is busy ({owner}). "
+                "The Italian voice does not run on the 3090."
+            )
+            return False
+
+        rate = f"{self.tts_rate_input.value():+d}%"
+        voice_run = VoiceRun()
+        self._vox_run = voice_run
+
+        class _Worker(QObject):
+            progress = pyqtSignal(str)
+            finished = pyqtSignal(bool, str)
+
+            def __init__(self, scenes, output_dir, timings_path, rate, replace, voice_run):
+                super().__init__()
+                self._scenes = scenes
+                self._output_dir = output_dir
+                self._timings_path = timings_path
+                self._rate = rate
+                self._replace = replace
+                self._voice_run = voice_run
+
+            def run(self):
+                try:
+                    synthesize_scenes(
+                        self._scenes,
+                        output_dir=self._output_dir,
+                        timings_path=self._timings_path,
+                        rate=self._rate,
+                        replace_existing=self._replace,
+                        on_progress=self.progress.emit,
+                        voice_run=self._voice_run,
+                    )
+                    self.finished.emit(True, "")
+                except VoiceCancelled as exc:
+                    self.finished.emit(False, str(exc))
+                except Exception as exc:
+                    self.finished.emit(False, str(exc))
+
+        worker = _Worker(scenes, output_dir, timings_path, rate, replace, voice_run)
+        thread = QThread(self)
+        worker.moveToThread(thread)
+        thread.started.connect(worker.run)
+        if on_progress is not None:
+            worker.progress.connect(on_progress)
+
+        def _done(ok: bool, message: str) -> None:
+            self.controller.release_gpu("voxcpm-it")
+            if ok:
+                on_success()
+            else:
+                on_failure(message)
+            thread.quit()
+
+        def _clear() -> None:
+            if getattr(self, "_vox_thread", None) is thread:
+                self._vox_thread = None
+                self._vox_worker = None
+                self._vox_run = None
+
+        worker.finished.connect(_done)
+        thread.finished.connect(_clear)
+        self._vox_thread = thread
+        self._vox_worker = worker
+        try:
+            thread.start()
+        except Exception as exc:
+            self.controller.release_gpu("voxcpm-it")
+            self._vox_thread = None
+            self._vox_worker = None
+            self._vox_run = None
+            on_failure(str(exc))
+            return False
+        return True
+
+    def _speak_italian_scenes(self, scene_ids, replace: bool, play_sid=None) -> None:
+        """Dubbing tab: one worker load for every pending Italian scene."""
+        if not scene_ids or not getattr(self, "_dub_editors", None):
+            self._dub_status_label.setText("Nothing to speak.")
+            return
+        project = self.project_path_input.text().strip()
+        if not project:
+            QMessageBox.warning(self, "Italian voice", "Open a project first.")
+            return
+        self._dub_save()
+        scenes = []
+        for sid in scene_ids:
+            editor = self._dub_editors.get(sid)
+            if editor is None:
+                continue
+            text = editor.toPlainText().strip()
+            if text:
+                scenes.append({"id": int(sid), "text": text})
+        if not scenes:
+            self._dub_status_label.setText("Nothing to speak.")
+            return
+        audio_dir = os.path.join(project, "output", "audio")
+        os.makedirs(audio_dir, exist_ok=True)
+        ids = [scene["id"] for scene in scenes]
+        for sid in ids:
+            button = self._dub_preview_btns.get(sid)
+            if button:
+                button.setEnabled(False)
+                button.setText("…")
+        if len(ids) > 1 and hasattr(self, "_dub_progress"):
+            self._dub_progress.setVisible(True)
+            self._dub_progress.setValue(0)
+            self._dub_all_btn.setEnabled(False)
+            self._dub_redub_all_btn.setEnabled(False)
+        rate_pct = self.tts_rate_input.value()
+
+        def _restore_buttons() -> None:
+            for sid in ids:
+                button = self._dub_preview_btns.get(sid)
+                if button:
+                    button.setEnabled(True)
+                    self._dub_apply_card_state(sid)
+            if hasattr(self, "_dub_progress"):
+                self._dub_progress.setVisible(False)
+            self._dub_update_dub_btn()
+
+        def _ok() -> None:
+            for sid in ids:
+                self._dub_dirty[sid] = False
+                self._dub_rates[sid] = rate_pct
+                self._dub_update_segment_badges(sid)
+            _restore_buttons()
+            self._dub_update_total_duration()
+            self._dub_save()
+            self._dub_generate_timings()
+            self._dub_status_label.setText(f"Italian voice finished — {len(ids)} scene(s).")
+            if play_sid is None:
+                return
+            audio_path = self._dub_audio_path(play_sid)
+            from PyQt6.QtMultimedia import QMediaPlayer, QAudioOutput
+            from PyQt6.QtCore import QUrl
+            self._seg_player = QMediaPlayer(self)
+            audio_out = QAudioOutput(self)
+            self._seg_player.setAudioOutput(audio_out)
+            self._seg_audio_out = audio_out
+            audio_out.setVolume(1.0)
+            self._seg_player.setSource(QUrl.fromLocalFile(os.path.abspath(audio_path)))
+            self._seg_player.play()
+
+        def _bad(message: str) -> None:
+            _restore_buttons()
+            if "cancel" in message.lower():
+                self._dub_status_label.setText("Italian voice cancelled.")
+                return
+            self._dub_status_label.setText("Italian voice failed.")
+            QMessageBox.warning(self, "Italian voice", message)
+
+        self._dub_status_label.setText("Loading the Italian voice on the 4080 SUPER…")
+        self._start_voxcpm_job(
+            scenes,
+            audio_dir,
+            os.path.join(audio_dir, "timings.yaml"),
+            replace,
+            _ok,
+            _bad,
+            on_progress=self._on_italian_progress,
+        )
+
     def _dub_preview_segment(self, sid: int, auto_next: int = None, silent: bool = False) -> None:
         """Synthesise and play a single segment, save its audio file."""
         self._dub_save()
@@ -6959,6 +7159,10 @@ class MainWindow(QMainWindow):
             return
         text = ed.toPlainText().strip()
         if not text:
+            return
+        from narration.voxcpm_voice import is_voxcpm_voice
+        if is_voxcpm_voice(self._tts_voice_setting()):
+            self._speak_italian_scenes([sid], replace=True, play_sid=None if silent else sid)
             return
         from narration.tts_engine import apply_tts_fixups
         text = apply_tts_fixups(
@@ -7069,13 +7273,13 @@ class MainWindow(QMainWindow):
         thread.start()
 
     def _populate_tts_voice_combo(self, combo: QComboBox) -> None:
-        """Fill a combo with Italian, US English, and UK English Edge TTS voices."""
-        from narration.tts_engine import EDGE_TTS_VOICES, voice_locale
+        """Italian clone first, then Edge TTS voices grouped by locale."""
+        from narration.tts_engine import narration_voice_choices, voice_locale
 
         combo.blockSignals(True)
         combo.clear()
         last_locale = None
-        for label, short_name, _gender in EDGE_TTS_VOICES:
+        for label, short_name, _gender in narration_voice_choices():
             locale = voice_locale(short_name)
             if last_locale is not None and locale != last_locale:
                 combo.insertSeparator(combo.count())
@@ -7094,11 +7298,27 @@ class MainWindow(QMainWindow):
         ]
 
     def _tts_voice_setting(self) -> str:
+        from narration.voxcpm_voice import VOICE_ID
         for combo in self._tts_voice_combos():
             data = combo.currentData()
             if data:
                 return str(data)
-        return "it-IT-DiegoNeural"
+        return VOICE_ID
+
+    def _sync_voice_controls(self) -> None:
+        """Pitch and volume belong to Edge. The clone keeps the speed control."""
+        from narration.voxcpm_voice import is_voxcpm_voice
+        clone = is_voxcpm_voice(self._tts_voice_setting())
+        if hasattr(self, "tts_pitch_input"):
+            self.tts_pitch_input.setEnabled(not clone)
+        if hasattr(self, "tts_volume_input"):
+            self.tts_volume_input.setEnabled(not clone)
+        if hasattr(self, "tts_rate_input"):
+            self.tts_rate_input.setToolTip(
+                "Speaking speed for the Italian clone, applied after it renders."
+                if clone else
+                "Speaking rate offset (+10 = 10% faster, -10 = 10% slower)"
+            )
 
     def _set_tts_voice_combos(self, voice: str, origin=None) -> None:
         for combo in self._tts_voice_combos():
@@ -7123,6 +7343,7 @@ class MainWindow(QMainWindow):
         self._set_tts_voice_combos(voice, origin=sender)
         if hasattr(self, "controller") and getattr(self.controller, "config", None) is not None:
             self.controller.config["tts_voice"] = voice
+        self._sync_voice_controls()
         if not hasattr(self, "_dub_editors") or not self._dub_editors:
             return
         changed = False
@@ -7156,6 +7377,10 @@ class MainWindow(QMainWindow):
             )
         if not ids:
             self._dub_status_label.setText("All segments already dubbed and up to date.")
+            return
+        from narration.voxcpm_voice import is_voxcpm_voice
+        if is_voxcpm_voice(self._tts_voice_setting()):
+            self._speak_italian_scenes(ids, replace=force, play_sid=None)
             return
         self._dub_all_queue = ids
         self._dub_all_total = len(ids)
@@ -7656,7 +7881,8 @@ class MainWindow(QMainWindow):
         self.ollama_host_input.setText(str(settings.get("ollama_host", "http://localhost:11434")))
 
         # TTS
-        tts_voice = str(settings.get("tts_voice", "it-IT-DiegoNeural"))
+        from narration.voxcpm_voice import VOICE_ID
+        tts_voice = str(settings.get("tts_voice", VOICE_ID))
         for combo in self._tts_voice_combos():
             idx = combo.findData(tts_voice)
             if idx >= 0:
@@ -7670,6 +7896,7 @@ class MainWindow(QMainWindow):
         self.tts_pitch_input.setValue(int(tts_pitch) if tts_pitch.lstrip("-").isdigit() else 0)
         tts_volume = str(settings.get("tts_volume", "+0%")).replace("+", "").replace("%", "")
         self.tts_volume_input.setValue(int(tts_volume) if tts_volume.lstrip("-").isdigit() else 0)
+        self._sync_voice_controls()
 
     def _collect_settings_from_form(self) -> dict:
         return {
@@ -7777,10 +8004,54 @@ class MainWindow(QMainWindow):
         except Exception as exc:
             QMessageBox.critical(self, "Create project failed", str(exc))
 
+    def _preview_italian_voice(self) -> None:
+        import tempfile
+        from narration.voxcpm_voice import PREVIEW_TEXT
+
+        folder = tempfile.mkdtemp(prefix="vid-vox-preview-")
+        audio_path = os.path.join(folder, "scene_001.mp3")
+        self._tts_preview_btn.setEnabled(False)
+        self._tts_preview_btn.setText("…")
+
+        def _reset() -> None:
+            self._tts_preview_btn.setEnabled(True)
+            self._tts_preview_btn.setText("▶ Preview")
+
+        def _ok() -> None:
+            _reset()
+            from PyQt6.QtMultimedia import QMediaPlayer, QAudioOutput
+            from PyQt6.QtCore import QUrl
+            self._tts_preview_player = QMediaPlayer(self)
+            audio_out = QAudioOutput(self)
+            self._tts_preview_player.setAudioOutput(audio_out)
+            self._tts_preview_audio_out = audio_out
+            audio_out.setVolume(1.0)
+            self._tts_preview_player.setSource(QUrl.fromLocalFile(audio_path))
+            self._tts_preview_player.play()
+
+        def _bad(message: str) -> None:
+            _reset()
+            if "cancel" in message.lower():
+                return
+            QMessageBox.warning(self, "Italian voice", message)
+
+        self._start_voxcpm_job(
+            [{"id": 1, "text": PREVIEW_TEXT}],
+            folder,
+            os.path.join(folder, "timings.yaml"),
+            True,
+            _ok,
+            _bad,
+        )
+
     def _preview_tts_voice(self) -> None:
         from narration.tts_engine import preview_text_for_voice
+        from narration.voxcpm_voice import is_voxcpm_voice
 
         voice  = self._tts_voice_setting()
+        if is_voxcpm_voice(voice):
+            self._preview_italian_voice()
+            return
         sample = preview_text_for_voice(voice)
         rate   = f"{self.tts_rate_input.value():+d}%"
         pitch  = f"{self.tts_pitch_input.value():+d}Hz"
@@ -7891,6 +8162,9 @@ class MainWindow(QMainWindow):
             self.setWindowTitle("AI Cinematic Video Pipeline")
 
     def closeEvent(self, event) -> None:
+        voice_run = getattr(self, "_vox_run", None)
+        if voice_run is not None:
+            voice_run.stop()
         if hasattr(self, "sleepy_panel"):
             self.sleepy_panel.shutdown()
         self.controller.cancel_pipeline()

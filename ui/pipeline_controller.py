@@ -81,6 +81,7 @@ class PipelineWorker(QObject):
         self.stage = stage
         self._cancel_requested = False
         self._active_image_gen = None
+        self._voice_run = None
 
     def _emit_progress(self, value: int, message: str) -> None:
         self.progress.emit(max(0, min(100, value)), message)
@@ -88,6 +89,9 @@ class PipelineWorker(QObject):
     @pyqtSlot()
     def cancel(self) -> None:
         self._cancel_requested = True
+        voice_run = getattr(self, "_voice_run", None)
+        if voice_run is not None:
+            voice_run.stop()
         if self._active_image_gen is not None:
             try:
                 self._active_image_gen.client.interrupt()
@@ -545,6 +549,40 @@ class PipelineWorker(QObject):
                 yaml.safe_dump(cached_prompts, handle, allow_unicode=True, sort_keys=False)
         return path
 
+    def _speak_italian(self, scenes: List[dict], tts_dir: str, timings_path: str) -> None:
+        """Italian narration. The model loads in the voice process, not here."""
+        from narration.voxcpm_voice import VoiceCancelled, VoiceRun, synthesize_scenes
+
+        self._check_cancel()
+        self._release_comfy_memory("before the Italian voice")
+        self._voice_run = VoiceRun()
+
+        def _on_progress(message: str) -> None:
+            self.log.emit(message)
+            step = 20
+            if message.startswith("Spoke scene") and "(" in message:
+                try:
+                    index, total = message.rsplit("(", 1)[1].rstrip(")").split("/")
+                    step = 20 + int((int(index) / max(int(total), 1)) * 75)
+                except (ValueError, IndexError):
+                    step = 20
+            self._emit_progress(step, message)
+
+        try:
+            synthesize_scenes(
+                scenes,
+                output_dir=tts_dir,
+                timings_path=timings_path,
+                rate=str(self.config.get("tts_rate", "+0%")),
+                replace_existing=(self.stage or "").strip().lower() != "full",
+                on_progress=_on_progress,
+                voice_run=self._voice_run,
+            )
+        except VoiceCancelled:
+            raise RuntimeError("Pipeline canceled by user.")
+        finally:
+            self._voice_run = None
+
     @pyqtSlot()
     def run(self):
         try:
@@ -867,12 +905,12 @@ class PipelineWorker(QObject):
 
             if stage in {"full", "tts"}:
                 from narration.tts_engine import TTSEngine
+                from narration.voxcpm_voice import VOICE_ID, is_voxcpm_voice
 
                 os.makedirs(tts_dir, exist_ok=True)
                 self._check_cancel()
-                self._emit_progress(20, "Synthesising narration audio (TTS)")
-                voice = self.config.get("tts_voice", "it-IT-DiegoNeural")
-                self.log.emit(f"TTS voice: {voice}")
+                self._emit_progress(20, "Synthesising narration audio")
+                voice = str(self.config.get("tts_voice", VOICE_ID))
 
                 # Use dubbed text from dubbing.yaml if it exists, else scene text
                 dubbing_path = os.path.join(self.project_path, "output", "dubbing.yaml")
@@ -895,26 +933,32 @@ class PipelineWorker(QObject):
                         "text": dubbed_texts.get(sid, s["text"]) or s["text"],
                     })
 
-                def _on_tts_progress(scene_id, index, total, skipped=False):
-                    action = "Skipped" if skipped else "Synthesised"
-                    step = 20 + int((index / total) * 75)
-                    self._emit_progress(step, f"{action} audio {index}/{total} (scene {scene_id})")
-                    self.log.emit(f"{action} TTS scene {scene_id}")
+                if is_voxcpm_voice(voice):
+                    self.log.emit("Italian narration: VoxCPM2 clone on the 4080 SUPER.")
+                    self._speak_italian(tts_scenes, tts_dir, timings_path)
+                else:
+                    self.log.emit(f"TTS voice: {voice}")
 
-                engine = TTSEngine(
-                    output_dir=tts_dir,
-                    voice=voice,
-                    rate=self.config.get("tts_rate", "+0%"),
-                    pitch=self.config.get("tts_pitch", "+0Hz"),
-                    volume=self.config.get("tts_volume", "+0%"),
-                    fixups_path=os.path.join(self.root_dir, "config", "tts_fixups.yaml"),
-                )
-                engine.synthesise_scenes(
-                    tts_scenes,
-                    timings_path=timings_path,
-                    on_progress=_on_tts_progress,
-                    skip_existing=stage == "full",
-                )
+                    def _on_tts_progress(scene_id, index, total, skipped=False):
+                        action = "Skipped" if skipped else "Synthesised"
+                        step = 20 + int((index / total) * 75)
+                        self._emit_progress(step, f"{action} audio {index}/{total} (scene {scene_id})")
+                        self.log.emit(f"{action} TTS scene {scene_id}")
+
+                    engine = TTSEngine(
+                        output_dir=tts_dir,
+                        voice=voice,
+                        rate=self.config.get("tts_rate", "+0%"),
+                        pitch=self.config.get("tts_pitch", "+0Hz"),
+                        volume=self.config.get("tts_volume", "+0%"),
+                        fixups_path=os.path.join(self.root_dir, "config", "tts_fixups.yaml"),
+                    )
+                    engine.synthesise_scenes(
+                        tts_scenes,
+                        timings_path=timings_path,
+                        on_progress=_on_tts_progress,
+                        skip_existing=stage == "full",
+                    )
                 self._emit_progress(100, "TTS synthesis complete")
                 self.finished.emit(True, tts_dir)
                 if stage == "tts":
@@ -2085,7 +2129,7 @@ class PipelineController(QObject):
         "ken_burns_motion": "static",
         "decode_chunk_size": 4,
         "noise_aug_strength": 0.0,
-        "tts_voice": "it-IT-DiegoNeural",
+        "tts_voice": "voxcpm2-it",
         "tts_rate": "+0%",
         "tts_pitch": "+0Hz",
         "tts_volume": "+0%",

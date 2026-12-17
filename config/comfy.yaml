@@ -8,5 +8,5 @@ workflows_dir: "workflows"
 default_workflow: "zimage_turbo_image.json"
 
 # Local ComfyUI installation (cloned via `git clone`), used to launch the server
-install_dir: "F:/VID/ComfyUI"
-python_executable: "F:/VID/venv/Scripts/python.exe"
+install_dir: "D:/VID/ComfyUI"
+python_executable: "D:/VID/venv/Scripts/python.exe"

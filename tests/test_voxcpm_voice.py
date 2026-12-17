@@ -1,0 +1,216 @@
+"""The Italian clone stays out of the Qt process and off the 3090."""
+
+import ast
+import io
+import json
+import os
+import sys
+import tempfile
+import unittest
+import wave
+from pathlib import Path
+from unittest.mock import patch
+
+import narration.voxcpm_voice as voice
+import narration.voxcpm_voice_worker as worker
+from narration.voxcpm_voice import (
+    CFG_VALUE,
+    LORA_DIR,
+    MODEL_DIR,
+    REF_TEXT,
+    REF_WAV,
+    SEED,
+    STEPS,
+    VOICE_ID,
+    VOICE_PYTHON,
+    rate_factor,
+    select_inference_gpu,
+    synthesize_scenes,
+    text_token,
+    validate_request,
+)
+from narration.voxcpm_voice_worker import CHUNK_PAUSE_S, MAX_CHUNK_CHARS, chunk_narration
+from ui.pipeline_controller import PipelineController
+
+
+def _module_imports(path: Path):
+    tree = ast.parse(path.read_text(encoding="utf-8"))
+    imported = []
+    for node in tree.body:
+        if isinstance(node, ast.Import):
+            imported.extend(alias.name for alias in node.names)
+        elif isinstance(node, ast.ImportFrom):
+            imported.append(node.module or "")
+    return imported
+
+
+class ItalianVoiceContractTests(unittest.TestCase):
+    def test_worker_stays_out_of_the_app_process(self):
+        sys.modules.pop("voxcpm", None)
+        sys.modules.pop("torch", None)
+        sys.modules.pop("frontend", None)
+        import narration.voxcpm_voice_worker  # noqa: F401
+        import narration.voxcpm_voice  # noqa: F401
+        self.assertNotIn("voxcpm", sys.modules)
+        self.assertNotIn("torch", sys.modules)
+        self.assertNotIn("frontend", sys.modules)
+        for path in (Path(worker.__file__), Path(voice.__file__)):
+            imported = _module_imports(path)
+            self.assertFalse(any(name.split(".")[0] in {"voxcpm", "torch", "frontend"} for name in imported))
+        source = Path(worker.__file__).read_text(encoding="utf-8")
+        self.assertIn("load_denoiser=False", source)
+        self.assertIn("optimize=False", source)
+        self.assertIn("reference_wav_path=ref_audio", source)
+        self.assertIn("cfg_value=cfg", source)
+        self.assertIn("inference_timesteps=steps", source)
+        self.assertIn('device="cuda:0"', source)
+        self.assertIn("4080", source)
+        self.assertIn("not the 3090", source)
+
+    def test_keeper_is_the_chosen_render(self):
+        self.assertEqual(VOICE_ID, "voxcpm2-it")
+        self.assertEqual(CFG_VALUE, 2.1)
+        self.assertEqual(STEPS, 16)
+        self.assertEqual(SEED, 1234)
+        self.assertTrue(str(MODEL_DIR).endswith(os.path.join("models", "VoxCPM2")))
+        self.assertTrue(str(LORA_DIR).endswith(os.path.join("step_0000100")))
+        self.assertTrue(str(REF_WAV).endswith(os.path.join("clips", "c00004.wav")))
+        self.assertTrue(REF_TEXT.startswith("Cominciamo dalla politica italiana."))
+        self.assertTrue(MODEL_DIR.is_dir())
+        self.assertTrue((LORA_DIR / "lora_weights.safetensors").is_file())
+        self.assertTrue(REF_WAV.is_file())
+        self.assertTrue(VOICE_PYTHON.is_file())
+
+    def test_saved_italian_voice_is_the_clone(self):
+        self.assertEqual(PipelineController.DEFAULT_SETTINGS["tts_voice"], VOICE_ID)
+        settings = Path(voice.vid_root()) / "config" / "settings.yaml"
+        text = settings.read_text(encoding="utf-8")
+        self.assertIn("tts_voice: voxcpm2-it", text)
+
+    def test_speed_changes_the_cache_token(self):
+        self.assertAlmostEqual(rate_factor("-2%"), 0.98)
+        self.assertAlmostEqual(rate_factor("+0%"), 1.0)
+        self.assertNotEqual(text_token("Ciao.", "+0%"), text_token("Ciao.", "-2%"))
+        self.assertNotEqual(text_token("Ciao.", "+0%"), text_token("Buonasera.", "+0%"))
+
+    def test_short_sentences_stay_together(self):
+        pieces = chunk_narration("Ciao. Come stai?")
+        self.assertEqual(pieces, [("Ciao. Come stai?", 0.0)])
+
+    def test_chunks_pause_only_between_pieces(self):
+        sentence = ("parola " * 40).strip() + "."
+        pieces = chunk_narration(sentence + " " + sentence)
+        self.assertGreaterEqual(len(pieces), 2)
+        self.assertTrue(all(len(text) <= MAX_CHUNK_CHARS for text, _pause in pieces))
+        self.assertEqual(pieces[-1][1], 0.0)
+        self.assertTrue(any(pause == CHUNK_PAUSE_S for _text, pause in pieces[:-1]))
+
+    def test_one_long_sentence_has_no_pause_inside(self):
+        sentence = ("parola " * 80).strip() + "."
+        pieces = chunk_narration(sentence)
+        self.assertGreater(len(pieces), 1)
+        self.assertTrue(all(pause == 0.0 for _text, pause in pieces))
+
+    def test_selects_the_4080_super_and_skips_the_3090(self):
+        gpu = select_inference_gpu([
+            {"name": "NVIDIA GeForce RTX 3090", "uuid": "GPU-3090"},
+            {"name": "NVIDIA GeForce RTX 4080", "uuid": "GPU-4080"},
+            {"name": "NVIDIA GeForce RTX 4080 SUPER", "uuid": "GPU-SUPER"},
+        ])
+        self.assertEqual(gpu["uuid"], "GPU-SUPER")
+
+    def test_refuses_when_only_the_3090_is_present(self):
+        with self.assertRaises(RuntimeError) as raised:
+            select_inference_gpu([
+                {"name": "NVIDIA GeForce RTX 3090", "uuid": "GPU-3090"},
+            ])
+        message = str(raised.exception)
+        self.assertIn("4080", message)
+        self.assertIn("3090", message)
+
+    def test_missing_reference_fails_before_the_model(self):
+        with patch.object(voice, "REF_WAV", Path(r"D:\no\such\clip.wav")):
+            with self.assertRaises(RuntimeError) as raised:
+                validate_request()
+        self.assertIn("reference", str(raised.exception).lower())
+
+    def test_job_pins_the_4080_and_returns_one_file_per_scene(self):
+        launched = []
+        real_popen = voice.subprocess.Popen
+
+        class _Process:
+            def __init__(self, args, env=None, stdout=None, **_kwargs):
+                self.args = args
+                self.env = env or {}
+                with open(args[-1], encoding="utf-8") as handle:
+                    self.job = json.load(handle)
+                launched.append(self)
+                for scene in self.job["scenes"]:
+                    with wave.open(scene["wav"], "w") as wav_file:
+                        wav_file.setnchannels(1)
+                        wav_file.setsampwidth(2)
+                        wav_file.setframerate(24000)
+                        wav_file.writeframes(b"\x00\x00" * 24000)
+                total = len(self.job["scenes"])
+                lines = [
+                    f"PROGRESS {index} {total} {scene['id']}\n"
+                    for index, scene in enumerate(self.job["scenes"], start=1)
+                ]
+                self.stdout = io.StringIO("".join(lines))
+
+            def poll(self):
+                return 0
+
+            def wait(self):
+                return 0
+
+            def kill(self):
+                return None
+
+        def _popen(args, **kwargs):
+            command = Path(str(args[0])).name.lower()
+            if command in {"ffmpeg", "ffmpeg.exe", "ffprobe", "ffprobe.exe"}:
+                return real_popen(args, **kwargs)
+            return _Process(args, **kwargs)
+
+        gpus = [
+            {"name": "NVIDIA GeForce RTX 3090", "uuid": "GPU-3090"},
+            {"name": "NVIDIA GeForce RTX 4080 SUPER", "uuid": "GPU-SUPER"},
+        ]
+        with tempfile.TemporaryDirectory() as folder:
+            timings = os.path.join(folder, "timings.yaml")
+            with patch.object(voice, "query_gpus", return_value=gpus), \
+                    patch.object(voice, "release_comfy_memory"), \
+                    patch.object(voice.subprocess, "Popen", _popen):
+                durations = synthesize_scenes(
+                    [{"id": 1, "text": "Buonasera. Questa è una prova."},
+                     {"id": 2, "text": "Seconda scena."}],
+                    folder,
+                    timings,
+                    rate="+0%",
+                    replace_existing=True,
+                )
+            self.assertEqual(len(launched), 1)
+            process = launched[0]
+            self.assertEqual(process.args[0], str(VOICE_PYTHON))
+            self.assertTrue(process.args[1].endswith("voxcpm_voice_worker.py"))
+            self.assertEqual(process.env["CUDA_VISIBLE_DEVICES"], "GPU-SUPER")
+            self.assertNotIn("3090", process.env["CUDA_VISIBLE_DEVICES"])
+            self.assertEqual(process.env["CUDA_DEVICE_ORDER"], "PCI_BUS_ID")
+            self.assertEqual(process.job["cfg"], 2.1)
+            self.assertEqual(process.job["steps"], 16)
+            self.assertEqual(process.job["seed"], 1234)
+            self.assertEqual(process.job["lang"], "it")
+            self.assertTrue(process.job["lora"].endswith("step_0000100"))
+            self.assertTrue(process.job["ref_text"].startswith("Cominciamo dalla politica italiana."))
+            self.assertEqual([scene["id"] for scene in process.job["scenes"]], [1, 2])
+            self.assertTrue(os.path.isfile(os.path.join(folder, "scene_001.mp3")))
+            self.assertTrue(os.path.isfile(os.path.join(folder, "scene_002.mp3")))
+            self.assertFalse(os.path.exists(os.path.join(folder, "scene_001.vox.wav")))
+            self.assertGreater(durations[1], 0)
+            self.assertGreater(durations[2], 0)
+            self.assertEqual(set(durations), {1, 2})
+
+
+if __name__ == "__main__":
+    unittest.main()

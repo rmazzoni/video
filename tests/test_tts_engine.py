@@ -2,9 +2,11 @@ import unittest
 
 from narration.tts_engine import (
     EDGE_TTS_VOICES,
+    narration_voice_choices,
     preview_text_for_voice,
     voice_locale,
 )
+from narration.voxcpm_voice import PREVIEW_TEXT, VOICE_ID
 
 
 class EdgeTtsVoiceCatalogueTests(unittest.TestCase):
@@ -29,6 +31,15 @@ class EdgeTtsVoiceCatalogueTests(unittest.TestCase):
         self.assertIn("Ciao", italian)
         self.assertTrue(us.startswith("Hello"))
         self.assertEqual(us, uk)
+
+    def test_italian_clone_is_the_first_narration_voice(self):
+        label, voice_id, gender = narration_voice_choices()[0]
+        self.assertEqual(voice_id, VOICE_ID)
+        self.assertEqual(gender, "Male")
+        self.assertIn("VoxCPM2", label)
+        self.assertEqual(voice_locale(VOICE_ID), "it-IT")
+        self.assertEqual(preview_text_for_voice(VOICE_ID), PREVIEW_TEXT)
+        self.assertIn("voce", PREVIEW_TEXT)
 
 
 if __name__ == "__main__":
