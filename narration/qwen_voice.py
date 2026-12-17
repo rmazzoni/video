@@ -167,13 +167,13 @@ def validate_request(
     if not audio or not os.path.isfile(audio):
         raise RuntimeError(
             "Choose your reference clip first. "
-            "Sleepy does not use a stand-in voice."
+            "English on this tab does not use a stand-in voice."
         )
     python = voice_python()
     if not python.is_file():
         raise RuntimeError(
             f"The voice environment is not installed at {python}. "
-            "The Sleepy clone cannot speak until that environment is present."
+            "English cannot speak until that environment is present."
         )
     script = worker_script()
     if not script.is_file():

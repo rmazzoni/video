@@ -1,8 +1,7 @@
-"""Dubbing tab for a Sleepy episode.
+"""Dubbing tab for a news episode.
 
-The commands match Main's Dubbing tab. Speech is the Qwen clone, in the
-Italian or English voice selected here, written to output/audio/scene_NNN.mp3.
-Speed is applied to that file after the clone speaks. Edge TTS is not used.
+Italian speech is the VoxCPM2 clone. English uses the reference clip.
+Speed is applied to the file after the voice speaks. Edge TTS is not used.
 """
 
 from __future__ import annotations
@@ -28,7 +27,10 @@ from PyQt6.QtMultimedia import QAudioOutput, QMediaPlayer
 from PyQt6.QtWidgets import (
     QCheckBox,
     QComboBox,
+    QDialog,
+    QDialogButtonBox,
     QDoubleSpinBox,
+    QFileDialog,
     QHBoxLayout,
     QLabel,
     QLineEdit,
@@ -45,10 +47,10 @@ from PyQt6.QtWidgets import (
 
 from narration.qwen_voice import VoiceCancelled, VoiceRun, synthesize_scenes, validate_request
 from narration.tts_engine import apply_tts_fixups
-from sleepy.chapter import LANGUAGES, normalize_language
+from sleepy.chapter import normalize_language
 from video.ken_burns_generator import OPTIMAL_SHOT_SECONDS, required_shot_count
 
-_GPU_OWNER = "sleepy-voice"
+_GPU_OWNER = "clone-voice"
 
 _NOT_DUBBED = ("#0e2a3d", "#5BB4D8")
 _TO_REDUB = ("#3d3000", "#F8B23D")
@@ -241,11 +243,13 @@ class _DubWorker(QObject):
     scene_ready = pyqtSignal(int)
     finished = pyqtSignal(bool, str)
 
-    def __init__(self, kwargs: dict, voice_run: VoiceRun, speed: float):
+    def __init__(self, kwargs: dict, voice_run, speed: float, speak, cancelled):
         super().__init__()
         self._kwargs = kwargs
         self._voice_run = voice_run
         self._speed = float(speed)
+        self._speak = speak
+        self._cancelled = cancelled
 
     def run(self) -> None:
         def _on_progress(message: str) -> None:
@@ -269,13 +273,13 @@ class _DubWorker(QObject):
             self.scene_ready.emit(scene_id)
 
         try:
-            synthesize_scenes(
+            self._speak(
                 on_progress=_on_progress,
                 voice_run=self._voice_run,
                 **self._kwargs,
             )
             self.finished.emit(True, "Dubbing finished.")
-        except VoiceCancelled as exc:
+        except self._cancelled as exc:
             self.finished.emit(False, str(exc))
         except Exception as exc:
             self.finished.emit(False, str(exc))
@@ -326,12 +330,20 @@ class SleepyDubbingTab(QWidget):
         root = QVBoxLayout(self)
         root.setSpacing(4)
         bar = QHBoxLayout()
-        self._status = QLabel("Load scenes to start editing dubbed text.")
+        self._status = QLabel("Paste or upload the narration. Each paragraph becomes one scene.")
         self._status.setStyleSheet("color:#8E8B90; font-size:11px;")
         bar.addWidget(self._status, 1)
 
+        paste = QPushButton("Paste narration")
+        paste.setToolTip("Paste the narration. A blank line separates scenes.")
+        paste.clicked.connect(self.paste_narration)
+
+        upload = QPushButton("Upload narration")
+        upload.setToolTip("Load a .txt or .docx file. A blank line, or a Word paragraph, separates scenes.")
+        upload.clicked.connect(self.upload_narration)
+
         load = QPushButton("Load from Scenes")
-        load.setToolTip("Populate cards from scenes.yaml")
+        load.setToolTip("Show the scenes already saved for this episode")
         load.clicked.connect(self.load_from_scenes)
 
         self._save_btn = QPushButton("💾 Save Dubbing")
@@ -365,13 +377,16 @@ class SleepyDubbingTab(QWidget):
         self._voice = QComboBox()
         self._voice.setFixedHeight(28)
         self._voice.setMinimumContentsLength(16)
-        for language in LANGUAGES:
-            self._voice.addItem(language, language)
+        self._voice.addItem("Italian · VoxCPM2", "Italian")
+        self._voice.addItem("English", "English")
         self._voice.setToolTip(
-            "Cloned voice language for Dub All and the scene play button. "
-            "Italian and English both use your reference clip."
+            "Italian is the VoxCPM2 clone. English uses the reference clip on the Voice tab."
         )
         self._voice.currentIndexChanged.connect(self._on_voice_changed)
+
+        export_text = QPushButton("Export text")
+        export_text.setToolTip("Save the edited narration as a .txt file in the project output folder")
+        export_text.clicked.connect(self.export_text)
 
         export = QPushButton("📄 Export Word")
         export.setToolTip("Export all dubbed text to a .docx file in the project output folder")
@@ -396,7 +411,12 @@ class SleepyDubbingTab(QWidget):
         self._duration.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
         self._duration.setStyleSheet("color:#E6E1E5; font-size:12px; font-weight:bold;")
 
-        self._toolbar = [load, self._save_btn, self._all_btn, self._redub_btn, self._play_btn, export, find, spell_it, spell_en]
+        self._toolbar = [
+            paste, upload, load, self._save_btn, self._all_btn, self._redub_btn,
+            self._play_btn, export_text, export, find, spell_it, spell_en,
+        ]
+        bar.addWidget(paste)
+        bar.addWidget(upload)
         bar.addWidget(load)
         bar.addWidget(self._save_btn)
         bar.addWidget(self._all_btn)
@@ -406,6 +426,7 @@ class SleepyDubbingTab(QWidget):
         bar.addWidget(self._speed)
         bar.addWidget(QLabel("Voice:"))
         bar.addWidget(self._voice)
+        bar.addWidget(export_text)
         bar.addWidget(export)
         bar.addWidget(find)
         bar.addWidget(spell_it)
@@ -534,7 +555,7 @@ class SleepyDubbingTab(QWidget):
     def note_project_changed(self) -> None:
         self._loaded_for = ""
         self._clear_cards()
-        self._status.setText("Load scenes to start editing dubbed text.")
+        self._status.setText("Paste or upload the narration. Each paragraph becomes one scene.")
         self._update_dub_btn()
         self._update_save_btn()
         tabs = getattr(self.host, "inner_tabs", None)
@@ -553,7 +574,10 @@ class SleepyDubbingTab(QWidget):
     def load_from_scenes(self) -> None:
         scenes_path = self._output("scenes.yaml")
         if not scenes_path or not os.path.isfile(scenes_path):
-            QMessageBox.warning(self, "No scenes", "Run 'Split Scenes' first.")
+            QMessageBox.warning(
+                self, "No scenes",
+                "Paste or upload the narration first.",
+            )
             return
         scenes = (yaml.safe_load(Path(scenes_path).read_text(encoding="utf-8")) or {}).get("scenes", [])
         existing = self._read_dubbing()
@@ -922,6 +946,125 @@ class SleepyDubbingTab(QWidget):
         self._update_dub_btn()
         return True
 
+    def paste_narration(self) -> None:
+        if not self.host._require_project():
+            return
+        dialog = QDialog(self)
+        dialog.setWindowTitle("Paste narration")
+        dialog.setMinimumSize(680, 460)
+        layout = QVBoxLayout(dialog)
+        note = QLabel("Each paragraph, separated by a blank line, becomes one scene.")
+        note.setWordWrap(True)
+        editor = QPlainTextEdit()
+        editor.setPlaceholderText("Paste the narration here.")
+        layout.addWidget(note)
+        layout.addWidget(editor, 1)
+        buttons = QDialogButtonBox(
+            QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel
+        )
+        buttons.button(QDialogButtonBox.StandardButton.Ok).setText("Use this narration")
+        buttons.accepted.connect(dialog.accept)
+        buttons.rejected.connect(dialog.reject)
+        layout.addWidget(buttons)
+        if dialog.exec() != QDialog.DialogCode.Accepted:
+            return
+        self._import_narration(editor.toPlainText())
+
+    def upload_narration(self) -> None:
+        if not self.host._require_project():
+            return
+        path, _selected = QFileDialog.getOpenFileName(
+            self,
+            "Narration file",
+            self.project(),
+            "Narration (*.txt *.docx);;Text (*.txt);;Word (*.docx)",
+        )
+        if not path:
+            return
+        suffix = os.path.splitext(path)[1].lower()
+        try:
+            if suffix == ".docx":
+                from sleepy.chapter import read_docx_narration
+                text = read_docx_narration(path)
+            elif suffix == ".txt":
+                text = Path(path).read_text(encoding="utf-8-sig")
+            else:
+                QMessageBox.warning(self, "Narration file", "Use a .txt or .docx file.")
+                return
+        except Exception as exc:
+            self.host._fail(str(exc))
+            return
+        self._import_narration(text)
+
+    def _import_narration(self, text: str) -> None:
+        body = str(text or "").strip()
+        if not body:
+            QMessageBox.warning(self, "Narration", "The narration is empty.")
+            return
+        if any(editor.toPlainText().strip() for editor in self._editors.values()):
+            answer = QMessageBox.question(
+                self,
+                "Replace narration",
+                "This episode already has narration on the Dubbing tab. Replace it?",
+            )
+            if answer != QMessageBox.StandardButton.Yes:
+                return
+        from sleepy.chapter import publish_scenes
+        language = self.voice_language()
+        try:
+            scenes = publish_scenes(self.project(), language, body)
+        except Exception as exc:
+            self.host._fail(str(exc))
+            return
+        self.host._scenes = scenes
+        script = getattr(self.host, "_script", None)
+        if script is not None and getattr(self.host, "_shown_language", "") == language:
+            script.blockSignals(True)
+            script.setPlainText(body)
+            script.blockSignals(False)
+        if hasattr(self.host, "_update_counts"):
+            self.host._update_counts()
+        self._populate(scenes, {}, from_disk=True)
+        self.save(quiet=True)
+        self.host._log(f"{language} narration loaded ({len(scenes)} scene(s)).")
+        self._status.setText(
+            f"{len(scenes)} scene(s) ready to edit. "
+            "Preview the voice, then export the text. Dub All writes the audio."
+        )
+
+    def export_text(self) -> None:
+        project = self.project()
+        if not project:
+            QMessageBox.warning(self, "No project", "Open a project first.")
+            return
+        if not self._editors:
+            QMessageBox.warning(self, "Nothing to export", "Paste or upload the narration first.")
+            return
+        paragraphs = [
+            self._editors[scene_id].toPlainText().strip()
+            for scene_id in sorted(self._editors)
+            if self._editors[scene_id].toPlainText().strip()
+        ]
+        if not paragraphs:
+            QMessageBox.warning(self, "Nothing to export", "The scenes have no text.")
+            return
+        out_dir = os.path.join(project, "output")
+        os.makedirs(out_dir, exist_ok=True)
+        out_path = os.path.join(
+            out_dir,
+            f"{os.path.basename(project).replace(' ', '_')}_narration.txt",
+        )
+        try:
+            Path(out_path).write_text("\n\n".join(paragraphs) + "\n", encoding="utf-8")
+        except OSError as exc:
+            QMessageBox.warning(self, "Export failed", str(exc))
+            return
+        self._status.setText(f"Text saved — {out_path}")
+        self.host._log(
+            f"Narration text saved: {out_path}. "
+            "The audio files are output/audio/scene_NNN.mp3 after Dub All or preview."
+        )
+
     def export_word(self) -> None:
         project = self.project()
         if not project:
@@ -1012,8 +1155,8 @@ class SleepyDubbingTab(QWidget):
         if editor is None:
             return ""
         text = editor.toPlainText().strip()
-        if not text:
-            return ""
+        if not text or self.voice_language() == "Italian":
+            return text
         fixups = os.path.join(str(getattr(self.host, "_config_dir", "") or ""), "tts_fixups.yaml")
         return apply_tts_fixups(text, fixups).strip()
 
@@ -1023,40 +1166,68 @@ class SleepyDubbingTab(QWidget):
             return
         self.save(quiet=True)
         language = self.voice_language()
-        reference = self.host._ref_path.text().strip()
-        transcript = self.host._ref_text.toPlainText().strip()
-        checkpoint = self.host._checkpoint.text().strip()
-        try:
-            validate_request(language, reference, transcript, checkpoint or None)
-        except Exception as exc:
-            self.host._fail(str(exc))
-            self._restore_preview_buttons()
-            return
+        if language == "Italian":
+            from narration.voxcpm_voice import (
+                VoiceCancelled as VoxCancelled,
+                VoiceRun as VoxRun,
+                synthesize_scenes as speak_italian,
+                validate_request as validate_italian,
+            )
+            speak = speak_italian
+            cancelled = (VoiceCancelled, VoxCancelled)
+            try:
+                validate_italian()
+            except Exception as exc:
+                self.host._fail(str(exc))
+                self._restore_preview_buttons()
+                return
+            job = {
+                "scenes": scenes,
+                "output_dir": "",
+                "timings_path": "",
+                "rate": "+0%",
+                "replace_existing": replace,
+            }
+            voice_run = VoxRun()
+            spoken = "Italian with the VoxCPM2 clone"
+        else:
+            reference = self.host._ref_path.text().strip()
+            transcript = self.host._ref_text.toPlainText().strip()
+            checkpoint = self.host._checkpoint.text().strip()
+            speak = synthesize_scenes
+            cancelled = VoiceCancelled
+            try:
+                validate_request(language, reference, transcript, checkpoint or None)
+            except Exception as exc:
+                self.host._fail(str(exc))
+                self._restore_preview_buttons()
+                return
+            job = {
+                "scenes": scenes,
+                "output_dir": "",
+                "timings_path": "",
+                "language": language,
+                "ref_audio": reference,
+                "ref_text": transcript,
+                "model_dir": checkpoint or None,
+                "seed": int(self.host._seed.value()),
+                "replace_existing": replace,
+            }
+            voice_run = VoiceRun()
+            spoken = "English with the reference clip"
         if not self.host.controller.reserve_gpu(_GPU_OWNER):
             owner = self.host.controller.gpu_owner() or "a pipeline run"
-            self.host._fail(
-                f"The GPU is busy ({owner}). Wait until it is free. "
-                "HiDream and the cloned voice do not run together."
-            )
+            self.host._fail(f"The GPU is busy ({owner}). Wait until it is free.")
             self._restore_preview_buttons()
             return
         self._gpu_held = True
         from utilis.project_paths import ProjectLayout
         layout = ProjectLayout(self.project())
         layout.ensure_dirs()
-        voice_run = VoiceRun()
+        job["output_dir"] = layout.audio
+        job["timings_path"] = os.path.join(layout.audio, "timings.yaml")
         self.host._voice_run = voice_run
-        worker = _DubWorker({
-            "scenes": scenes,
-            "output_dir": layout.audio,
-            "timings_path": os.path.join(layout.audio, "timings.yaml"),
-            "language": language,
-            "ref_audio": reference,
-            "ref_text": transcript,
-            "model_dir": checkpoint or None,
-            "seed": int(self.host._seed.value()),
-            "replace_existing": replace,
-        }, voice_run, float(self._speed.value()))
+        worker = _DubWorker(job, voice_run, float(self._speed.value()), speak, cancelled)
         thread = QThread()
         worker.moveToThread(thread)
         thread.started.connect(worker.run)
@@ -1073,7 +1244,7 @@ class SleepyDubbingTab(QWidget):
         self._progress.setVisible(True)
         self._progress.setValue(0)
         self._status.setText("Loading the cloned voice…")
-        self.host._log(f"Dubbing {language} with the cloned voice.")
+        self.host._log(f"Dubbing {spoken}.")
         thread.start()
 
     def _on_progress(self, message: str) -> None:

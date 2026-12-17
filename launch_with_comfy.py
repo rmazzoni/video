@@ -7,6 +7,7 @@ Qt app exits, the ComfyUI subprocess is terminated.
 """
 import os
 import socket
+import stat
 import subprocess
 import sys
 import time
@@ -21,18 +22,43 @@ POLL_INTERVAL_SECS = 1.0
 RELAUNCH_EXIT_CODE = 75
 
 
+def _is_reparse_point(path: str) -> bool:
+    try:
+        attributes = os.lstat(path).st_file_attributes
+    except (AttributeError, OSError):
+        return False
+    return bool(attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT)
+
+
+def _is_empty_dir(path: str) -> bool:
+    try:
+        with os.scandir(path) as entries:
+            return next(entries, None) is None
+    except OSError:
+        return False
+
+
 def ensure_vid_custom_nodes(install_dir: str) -> None:
     source = os.path.join(BASE_DIR, "comfy_nodes", "vid_pipeline")
     custom_nodes_dir = os.path.join(install_dir, "custom_nodes")
     target = os.path.join(custom_nodes_dir, "vid_pipeline")
     os.makedirs(custom_nodes_dir, exist_ok=True)
 
-    if os.path.isdir(target):
-        if os.path.samefile(source, target):
-            return
-        raise FileExistsError(
-            f"ComfyUI custom node path already exists and is not linked to this app: {target}"
-        )
+    if os.path.isdir(target) or _is_reparse_point(target):
+        try:
+            if os.path.samefile(source, target):
+                return
+        except OSError:
+            pass
+        # A copy from another drive keeps the junction as an empty folder, or
+        # leaves a link whose target is still on the old drive.
+        if _is_reparse_point(target) or _is_empty_dir(target):
+            os.rmdir(target)
+            print(f"[launcher] Replaced stale VID custom node path: {target}")
+        else:
+            raise FileExistsError(
+                f"ComfyUI custom node path already exists and is not linked to this app: {target}"
+            )
 
     result = subprocess.run(
         ["cmd", "/c", "mklink", "/J", target, source],

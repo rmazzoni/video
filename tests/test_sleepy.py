@@ -641,51 +641,39 @@ class SleepyPanelTests(unittest.TestCase):
             "rome_softly_ch01": "Chapter one lock.",
             "rome_softly_ch02": "Chapter two lock.",
         })
-        self.assertEqual(dialog.windowTitle(), "Create Sleepy episode")
-        self.assertEqual(dialog.values()[:3], ("", "", ""))
-        self.assertEqual(dialog.values()[3], "rome_softly_ch01")
+        self.assertEqual(dialog.windowTitle(), "Create episode")
+        self.assertEqual(dialog.values(), ("", "", "rome_softly_ch01"))
         from PyQt6.QtWidgets import QLabel
         dialog_labels = [widget.text() for widget in dialog.findChildren(QLabel)]
         self.assertNotIn("English narration", dialog_labels)
-        self.assertIn("Chapter lock for this episode", dialog_labels)
-        dialog._profile.setCurrentIndex(1)
-        self.assertEqual(dialog.values()[3], "rome_softly_ch02")
-        self.assertIn("Chapter two lock.", dialog._lock.toPlainText())
+        self.assertNotIn("Italian narration", dialog_labels)
+        self.assertNotIn("Chapter lock for this episode", dialog_labels)
+        self.assertFalse(any("Sleepy" in text or "HiDream" in text for text in dialog_labels))
         dialog.deleteLater()
         page_labels = [widget.text() for widget in panel.findChildren(QLabel)]
-        self.assertIn("Chapter lock for this episode", page_labels)
+        self.assertNotIn("Chapter lock for this episode", page_labels)
         self.assertNotIn("Chapter profile", page_labels)
+        self.assertFalse(any("Sleepy" in text or "HiDream" in text for text in page_labels))
+        self.assertTrue(any("VoxCPM2" in text for text in page_labels))
         titles = [panel.inner_tabs.tabText(index) for index in range(panel.inner_tabs.count())]
-        self.assertEqual(
-            titles,
-            ["Episode", "Script", "Dubbing", "Stills", "Lightbox", "Voice", "Final"],
-        )
+        self.assertEqual(titles, ["Episode", "Dubbing", "Script", "Voice"])
         window_source = Path("ui/main_window.py").read_text(encoding="utf-8")
         self.assertIn('self.mode_tabs.addTab(self.tabs, "Main")', window_source)
         self.assertIn('self.mode_tabs.addTab(self.sleepy_panel, "Clone")', window_source)
         panel_source = Path("ui/sleepy_panel.py").read_text(encoding="utf-8")
-        self.assertIn("italian_docx", panel_source)
+        self.assertNotIn("Italian .docx", panel_source)
         self.assertIn("profile_key", panel_source)
         self.assertNotIn("english_docx", panel_source)
         self.assertNotIn("QInputDialog", panel_source)
         labels = [button.text() for button in panel.findChildren(QPushButton)]
         self.assertIn("Add English Word", labels)
         self.assertIn("Update Italian Word", labels)
-        self.assertIn("Generate this still", labels)
-        self.assertIn("Refresh", labels)
-        preview = panel._still_preview
-        preview.resize(320, 180)
-        with tempfile.TemporaryDirectory() as image_dir:
-            missing = os.path.join(image_dir, "scene_001_hidream_b01_v1.png")
-            preview.show_path(missing)
-            self.assertIn("Not painted yet", preview.text())
-            painted = os.path.join(image_dir, "scene_002_hidream_b01_v1.png")
-            image = QImage(8, 8, QImage.Format.Format_RGB32)
-            image.fill(QColor(180, 140, 90))
-            self.assertTrue(image.save(painted, "PNG"))
-            preview.show_path(painted)
-            self.assertFalse(preview.pixmap().isNull())
-            self.assertEqual(preview.text(), "")
+        self.assertIn("Paste narration", labels)
+        self.assertIn("Upload narration", labels)
+        self.assertIn("Export text", labels)
+        self.assertIn("Speak Italian", labels)
+        self.assertNotIn("Generate this still", labels)
+        self.assertNotIn("Make final video", labels)
         panel.deleteLater()
         app.processEvents()
 
@@ -752,10 +740,10 @@ class SleepyPanelTests(unittest.TestCase):
             buttons["Tweak Prompt"].click()
             app.processEvents()
             self.assertFalse(dialog.isVisible())
-            self.assertEqual(panel.inner_tabs.tabText(panel.inner_tabs.currentIndex()), "Stills")
-            self.assertEqual(panel._still_list.currentRow(), 1)
-            self.assertEqual(panel._prompt.toPlainText(), "Study prompt")
-            self.assertIn("La seconda scena.", panel._scene_view.toPlainText())
+            self.assertNotIn(
+                "Stills",
+                [panel.inner_tabs.tabText(index) for index in range(panel.inner_tabs.count())],
+            )
             dialog.deleteLater()
             closed = panel._build_lightbox_viewer(frames, first)
             closed.show()
@@ -799,7 +787,8 @@ class SleepyPanelTests(unittest.TestCase):
             self.assertIn(command, labels)
         self.assertFalse(dubbing._find_panel.isVisible())
         self.assertEqual(dubbing._speed.value(), 1.0)
-        self.assertEqual(dubbing._voice.itemText(0), "Italian")
+        self.assertEqual(dubbing._voice.itemText(0), "Italian · VoxCPM2")
+        self.assertEqual(dubbing._voice.itemData(0), "Italian")
         self.assertEqual(dubbing._voice.itemText(1), "English")
         with tempfile.TemporaryDirectory() as folder:
             os.makedirs(os.path.join(folder, "output"))
@@ -855,6 +844,36 @@ class SleepyPanelTests(unittest.TestCase):
             dubbing._voice.setCurrentIndex(1)
             self.assertEqual(panel._language_value(), "English")
             self.assertTrue(dubbing._dirty[1])
+        panel.deleteLater()
+        app.processEvents()
+
+    def test_dubbing_imports_narration_without_a_create_file(self):
+        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+        from PyQt6.QtWidgets import QApplication
+        from ui.pipeline_controller import PipelineController
+        from ui.sleepy_panel import SleepyPanel
+
+        app = QApplication.instance() or QApplication([])
+        panel = SleepyPanel(PipelineController())
+        with tempfile.TemporaryDirectory() as folder:
+            project = create_episode(folder, "Notiziario")
+            self.assertEqual(Path(narration_path(project, "Italian")).read_text(encoding="utf-8").strip(), "")
+            panel._project = project
+            panel._dubbing._import_narration(
+                "Cominciamo dalla politica.\n\nIl governo ha presentato un disegno di legge."
+            )
+            self.assertEqual(set(panel._dubbing._editors), {1, 2})
+            self.assertEqual(
+                panel._dubbing._editors[1].toPlainText(),
+                "Cominciamo dalla politica.",
+            )
+            self.assertTrue(os.path.isfile(narration_path(project, "Italian")))
+            panel._dubbing.export_text()
+            exported = os.path.join(project, "output", "Notiziario_narration.txt")
+            self.assertEqual(
+                Path(exported).read_text(encoding="utf-8"),
+                "Cominciamo dalla politica.\n\nIl governo ha presentato un disegno di legge.\n",
+            )
         panel.deleteLater()
         app.processEvents()
 

@@ -69,7 +69,7 @@ def normalize_language(value: str) -> str:
         return "Italian"
     if text in {"en", "english"}:
         return "English"
-    raise ValueError("Sleepy voice language must be Italian or English.")
+    raise ValueError("Voice language must be Italian or English.")
 
 
 def language_suffix(language: str) -> str:
@@ -752,7 +752,7 @@ def add_narration(project: str, language: str, docx_path: str) -> str:
     """
     if not is_sleepy_project(project):
         raise ValueError(
-            "That folder is not a Sleepy episode. "
+            "That folder is not an episode for this tab. "
             "Create one here. Main projects stay on the Main tab."
         )
     language = normalize_language(language)

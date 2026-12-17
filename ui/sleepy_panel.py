@@ -1,8 +1,8 @@
-"""Sleepy episode environment.
+"""Clone tab for news episodes.
 
-One HiDream model, one seed, no drafts, straight to the final stills.
-Italian and English narration use the cloned voice in the voice venv.
-Nothing here is written into Main's settings.yaml.
+Italian narration is the VoxCPM2 clone. This tab does not paint pictures.
+English can still use a reference clip. Nothing here is written into
+Main's settings.yaml.
 """
 
 from __future__ import annotations
@@ -58,12 +58,10 @@ from sleepy.chapter import (
     narration_path,
     normalize_language,
     parse_image_script,
-    profile_text,
     prompts_missing,
     publish_scenes,
     read_text,
     remember_project,
-    rome_softly_profile_keys,
     save_app_prefs,
     save_episode_settings,
     save_stills,
@@ -80,27 +78,29 @@ from sleepy.chapter import (
 )
 from utilis.project_paths import ProjectLayout
 
-_GPU_OWNER = "sleepy-voice"
+_GPU_OWNER = "clone-voice"
 
 
 class _VoiceWorker(QObject):
     progress = pyqtSignal(str)
     finished = pyqtSignal(bool, str)
 
-    def __init__(self, kwargs: dict, voice_run: VoiceRun):
+    def __init__(self, speak, kwargs: dict, voice_run, cancelled):
         super().__init__()
+        self._speak = speak
         self._kwargs = kwargs
         self._voice_run = voice_run
+        self._cancelled = cancelled
 
     def run(self) -> None:
         try:
-            synthesize_scenes(
+            self._speak(
                 on_progress=self.progress.emit,
                 voice_run=self._voice_run,
                 **self._kwargs,
             )
             self.finished.emit(True, "Voice finished.")
-        except VoiceCancelled as exc:
+        except self._cancelled as exc:
             self.finished.emit(False, str(exc))
         except Exception as exc:
             self.finished.emit(False, str(exc))
@@ -160,11 +160,11 @@ class _StillPreview(QLabel):
 
 
 class _EpisodeIntakeDialog(QDialog):
-    """Name, folder, Italian Word file, and this episode's chapter lock."""
+    """Name and folder for a news episode. Narration is added on Dubbing."""
 
     def __init__(self, parent=None, initial_folder: str = "", profiles=None):
         super().__init__(parent)
-        self.setWindowTitle("Create Sleepy episode")
+        self.setWindowTitle("Create episode")
         self.setMinimumWidth(640)
         self._initial_folder = initial_folder or ""
         self.setStyleSheet(
@@ -179,27 +179,15 @@ class _EpisodeIntakeDialog(QDialog):
         )
         layout = QVBoxLayout(self)
         hint = QLabel(
-            "Create this episode from the Italian Word file. "
-            "Each body paragraph becomes one picture scene. Headings are left out. "
-            "English is added later from the Script tab. "
-            "The chapter lock below is saved with this episode only."
+            "Create the episode folder. "
+            "Paste or upload the narration afterwards on the Dubbing tab."
         )
         hint.setWordWrap(True)
         layout.addWidget(hint)
 
         self._name = QLineEdit()
         self._folder = QLineEdit(self._initial_folder)
-        self._italian = QLineEdit()
-        self._italian.setPlaceholderText("Italian Word file for this episode")
         self._profiles = profiles or {}
-        self._profile = QComboBox()
-        for key in rome_softly_profile_keys(self._profiles):
-            self._profile.addItem(key, key)
-        self._lock = QPlainTextEdit()
-        self._lock.setReadOnly(True)
-        self._lock.setMaximumHeight(110)
-        self._profile.currentIndexChanged.connect(self._refresh_lock)
-        self._refresh_lock()
         layout.addLayout(self._labeled_row("Episode name", self._name))
         name_hint = QLabel(
             'A folder name cannot contain < > : " / \\ | ? *. '
@@ -210,15 +198,6 @@ class _EpisodeIntakeDialog(QDialog):
         layout.addLayout(self._path_row(
             "Folder", self._folder, "Choose folder", self._browse_folder,
         ))
-        layout.addLayout(self._path_row(
-            "Italian narration", self._italian, "Italian .docx",
-            lambda _checked=False: self._browse_docx(self._italian, "Italian narration"),
-        ))
-        layout.addLayout(self._labeled_row("Chapter lock", self._profile))
-        lock_label = QLabel("Chapter lock for this episode")
-        lock_label.setStyleSheet("color:#D7B58A;")
-        layout.addWidget(lock_label)
-        layout.addWidget(self._lock)
 
         buttons = QDialogButtonBox(
             QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel
@@ -251,26 +230,6 @@ class _EpisodeIntakeDialog(QDialog):
         if folder:
             self._folder.setText(folder)
 
-    def _browse_docx(self, field: QLineEdit, title: str) -> None:
-        start = self._folder.text().strip() or self._initial_folder
-        path, _selected = QFileDialog.getOpenFileName(
-            self, title, start, "Word (*.docx)",
-        )
-        if not path:
-            return
-        field.setText(path)
-        if not self._name.text().strip():
-            stem = os.path.splitext(os.path.basename(path))[0]
-            try:
-                stem = episode_folder_name(stem)
-            except ValueError:
-                pass
-            self._name.setText(stem)
-
-    def _refresh_lock(self, _index: int = 0) -> None:
-        key = str(self._profile.currentData() or "")
-        self._lock.setPlainText(profile_text(self._profiles, key))
-
     def accept(self) -> None:
         folder = self._folder.text().strip()
         try:
@@ -285,33 +244,18 @@ class _EpisodeIntakeDialog(QDialog):
                 "Choose the folder that will hold the episode.",
             )
             return
-        italian = self._italian.text().strip()
-        if italian:
-            if os.path.splitext(italian)[1].lower() != ".docx":
-                QMessageBox.warning(
-                    self, "Create episode",
-                    "Save the narration as a .docx file. Older .doc files are not read.",
-                )
-                return
-            if not os.path.isfile(italian):
-                QMessageBox.warning(
-                    self, "Create episode",
-                    "The Italian Word file was not found.",
-                )
-                return
         super().accept()
 
     def values(self) -> tuple:
         return (
             self._name.text().strip(),
             self._folder.text().strip(),
-            self._italian.text().strip(),
-            str(self._profile.currentData() or DEFAULT_PROFILE_KEY),
+            DEFAULT_PROFILE_KEY,
         )
 
 
 class SleepyPanel(QWidget):
-    """Top-level Sleepy environment. It does not switch the Main project."""
+    """News episodes on the Clone tab. It does not switch the Main project."""
 
     def __init__(self, controller, parent=None):
         super().__init__(parent)
@@ -390,10 +334,12 @@ class SleepyPanel(QWidget):
         self._language = QComboBox()
         for language in LANGUAGES:
             self._language.addItem(language, language)
-        self._language.setToolTip("Script and cloned voice use this language. Stills stay in English.")
+        self._language.setToolTip(
+            "Italian is spoken by the VoxCPM2 clone. English can use a reference clip."
+        )
         self._language.currentIndexChanged.connect(self._on_language_changed)
         top.addWidget(self._language)
-        self._path_label = QLabel("No Sleepy episode open")
+        self._path_label = QLabel("No episode open")
         self._path_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         top.addWidget(self._path_label, 1)
         cancel = QPushButton("Cancel")
@@ -404,20 +350,17 @@ class SleepyPanel(QWidget):
         self.inner_tabs = QTabWidget()
         self.inner_tabs.tabBar().setObjectName("sleepyTabBar")
         self.inner_tabs.addTab(self._build_episode_tab(), "Episode")
-        self.inner_tabs.addTab(self._build_script_tab(), "Script")
         self._dubbing = SleepyDubbingTab(self)
         self.inner_tabs.addTab(self._dubbing, "Dubbing")
-        self.inner_tabs.addTab(self._build_stills_tab(), "Stills")
-        self.inner_tabs.addTab(self._build_lightbox_tab(), "Lightbox")
+        self.inner_tabs.addTab(self._build_script_tab(), "Script")
         self.inner_tabs.addTab(self._build_voice_tab(), "Voice")
-        self.inner_tabs.addTab(self._build_final_tab(), "Final")
         self.inner_tabs.currentChanged.connect(self._on_inner_tab)
         root.addWidget(self.inner_tabs, 1)
 
         self._progress = QProgressBar()
         self._progress.setValue(0)
         root.addWidget(self._progress)
-        self._status = QLabel("Create or open a Sleepy episode.")
+        self._status = QLabel("Create or open an episode.")
         root.addWidget(self._status)
         self._log_view = QPlainTextEdit()
         self._log_view.setReadOnly(True)
@@ -434,9 +377,8 @@ class SleepyPanel(QWidget):
         layout = QVBoxLayout(page)
         layout.addWidget(self._heading("Episode"))
         note = QLabel(
-            "HiDream only  ·  Rome Softly  ·  1344×768  ·  one seed  ·  "
-            "no drafts  ·  straight to final  ·  Ken Burns 1920×1080  ·  "
-            "mix −20 LUFS / −3 dBTP"
+            "News episodes. Italian narration is the VoxCPM2 clone on the 4080 SUPER. "
+            "This tab does not generate pictures."
         )
         note.setWordWrap(True)
         layout.addWidget(note)
@@ -456,39 +398,25 @@ class SleepyPanel(QWidget):
         row.addWidget(self._recent, 1)
         layout.addLayout(row)
         intake = QLabel(
-            "Create asks for the Italian Word file and the chapter lock for that episode. "
-            "Add the English Word file afterwards from the Script tab."
+            "Create asks for a name and a folder. "
+            "Paste or upload the narration on the Dubbing tab, edit it there, "
+            "preview the voice, then export the text and the audio."
         )
         intake.setWordWrap(True)
         layout.addWidget(intake)
         self._refresh_recent()
 
-        seed_row = QHBoxLayout()
-        seed_row.addWidget(QLabel("Seed for this episode"))
-        self._seed = QSpinBox()
+        self._seed = QSpinBox(page)
         self._seed.setRange(0, 2_147_483_647)
         self._seed.setValue(42)
-        self._seed.setToolTip("One seed for this episode. Final stills use it with no neighbours.")
+        self._seed.hide()
         self._seed.valueChanged.connect(self._on_seed_changed)
-        seed_row.addWidget(self._seed)
-        seed_row.addStretch(1)
-        layout.addLayout(seed_row)
-
-        layout.addWidget(self._heading("Chapter lock for this episode"))
-        self._profile_name = QLabel("No episode open")
-        layout.addWidget(self._profile_name)
-        self._profile_view = QPlainTextEdit()
-        self._profile_view.setReadOnly(True)
-        self._profile_view.setMaximumHeight(140)
-        layout.addWidget(self._profile_view)
-        self._refresh_profile_preview()
 
         layout.addWidget(self._heading("What this tab does not do"))
         limits = QLabel(
-            "No extra seeds, no draft variants, no other image models, and no Edge TTS. "
-            "The Stills tab shows the painted file. "
-            "These settings stay in the episode and in config/sleepy.yaml. "
-            "They are not written into Main settings."
+            "It does not generate pictures, and it does not use Edge TTS for Italian. "
+            "Italian is the cloned voice. English can use a reference clip on the Voice tab. "
+            "These settings stay with the episode. They are not written into Main settings."
         )
         limits.setWordWrap(True)
         layout.addWidget(limits)
@@ -500,16 +428,10 @@ class SleepyPanel(QWidget):
         layout = QVBoxLayout(page)
         layout.addWidget(self._heading("Narration"))
         hint = QLabel(
-            "Picture scenes come from the Italian narration. "
-            "Benvenuti starts the spoken script. "
-            "[IMG 01] [IMMAGINE: ...] is the Lightbox caption, and it is not spoken. "
-            "IMG 01 — PROMPT (EN) starts the English still prompt. "
-            "Keep that prompt in one paragraph. The blank line after it separates it from the narration. "
-            "One [IMG] cue is one scene, about one picture every 75–80 seconds. "
-            "A script without those cues still uses one paragraph per scene. "
+            "One paragraph is one scene. "
             "Update Italian Word loads a revised Italian file. "
             "Add the English Word file when the translation is ready. "
-            "Neither file moves the pictures until you split again."
+            "Split again after either file changes."
         )
         hint.setWordWrap(True)
         layout.addWidget(hint)
@@ -637,18 +559,25 @@ class SleepyPanel(QWidget):
         page = QWidget()
         layout = QVBoxLayout(page)
         layout.addWidget(self._heading("Cloned voice"))
-        note = QLabel(
-            "Qwen3-TTS 1.7B-Base, in the voice environment. "
-            "Italian and English each use their own reference clip. "
-            "Switching language shows that clip. Speak does nothing until the clip "
-            "and its transcript are set. A checkpoint folder is optional and empty until you train one. "
-            "Do not generate stills while the voice is loaded."
+        self._italian_voice_note = QLabel(
+            "Italian is Roberto · VoxCPM2, on the 4080 SUPER. "
+            "Speak uses that clone. It does not ask for another reference clip."
         )
-        note.setWordWrap(True)
-        layout.addWidget(note)
+        self._italian_voice_note.setWordWrap(True)
+        layout.addWidget(self._italian_voice_note)
+
+        self._qwen_box = QWidget()
+        qwen_layout = QVBoxLayout(self._qwen_box)
+        qwen_layout.setContentsMargins(0, 0, 0, 0)
+        qwen_note = QLabel(
+            "English uses the reference clip below, in the voice environment. "
+            "Speak does nothing until the clip and its transcript are set."
+        )
+        qwen_note.setWordWrap(True)
+        qwen_layout.addWidget(qwen_note)
 
         ref_row = QHBoxLayout()
-        self._ref_heading = QLabel("Italian reference clip")
+        self._ref_heading = QLabel("English reference clip")
         ref_row.addWidget(self._ref_heading)
         self._ref_path = QLineEdit()
         self._ref_path.setPlaceholderText("Your recording, wav or mp3")
@@ -656,14 +585,13 @@ class SleepyPanel(QWidget):
         browse_ref = QPushButton("Browse")
         browse_ref.clicked.connect(self._browse_ref)
         ref_row.addWidget(browse_ref)
-        layout.addLayout(ref_row)
+        qwen_layout.addLayout(ref_row)
 
-        layout.addWidget(QLabel("Transcript of that clip, word for word"))
+        qwen_layout.addWidget(QLabel("Transcript of that clip, word for word"))
         self._ref_text = QPlainTextEdit()
         self._ref_text.setPlaceholderText("The exact words spoken in the reference clip.")
         self._ref_text.setMaximumHeight(80)
-        layout.addWidget(self._ref_text)
-        self._apply_voice_reference(self._voice_language)
+        qwen_layout.addWidget(self._ref_text)
 
         ckpt_row = QHBoxLayout()
         ckpt_row.addWidget(QLabel("Checkpoint"))
@@ -674,14 +602,18 @@ class SleepyPanel(QWidget):
         browse_ckpt = QPushButton("Browse")
         browse_ckpt.clicked.connect(self._browse_checkpoint)
         ckpt_row.addWidget(browse_ckpt)
-        layout.addLayout(ckpt_row)
+        qwen_layout.addLayout(ckpt_row)
+        layout.addWidget(self._qwen_box)
+        self._apply_voice_reference(self._voice_language)
 
         row = QHBoxLayout()
         speak = QPushButton("Speak this language")
         speak.clicked.connect(self._speak)
+        self._speak_button = speak
         self._replace_voice = QCheckBox("Speak again")
         self._replace_voice.setToolTip("Replace scene audio even when the text has not changed.")
         self._action_buttons.append(speak)
+        self._apply_voice_reference(self._voice_language)
         row.addWidget(speak)
         row.addWidget(self._replace_voice)
         row.addStretch(1)
@@ -726,7 +658,7 @@ class SleepyPanel(QWidget):
     def _fail(self, message: str) -> None:
         self._log(message)
         self._status.setText("Needs attention")
-        QMessageBox.warning(self, "Sleepy", message)
+        QMessageBox.warning(self, "Clone", message)
 
     def _set_busy(self, busy: bool) -> None:
         self._busy = busy
@@ -734,13 +666,14 @@ class SleepyPanel(QWidget):
             button.setEnabled(not busy)
         self._dubbing.set_busy(busy)
         self._script.setReadOnly(busy)
-        self._prompt.setReadOnly(busy)
+        if hasattr(self, "_prompt"):
+            self._prompt.setReadOnly(busy)
         self._language.setEnabled(not busy)
 
     def _require_project(self) -> bool:
         if self._project and is_sleepy_project(self._project):
             return True
-        self._fail("Create or open a Sleepy episode first.")
+        self._fail("Create or open an episode first.")
         return False
 
     def _language_value(self) -> str:
@@ -765,16 +698,7 @@ class SleepyPanel(QWidget):
         self._recent.blockSignals(False)
 
     def _refresh_profile_preview(self) -> None:
-        if not self._project:
-            self._profile_name.setText("No episode open")
-            self._profile_view.setPlainText(
-                "The chapter lock is chosen when you create an episode. "
-                "It is saved with that episode only."
-            )
-            return
-        key = self._profile_key()
-        self._profile_name.setText(key)
-        self._profile_view.setPlainText(profile_text(self._profiles, key))
+        return
 
     def _on_seed_changed(self, _value: int) -> None:
         if not self._loading:
@@ -805,6 +729,11 @@ class SleepyPanel(QWidget):
         self._ref_heading.setText(f"{chosen} reference clip")
         self._ref_path.setText(wav)
         self._ref_text.setPlainText(text)
+        italian = chosen == "Italian"
+        self._italian_voice_note.setVisible(italian)
+        self._qwen_box.setVisible(not italian)
+        if hasattr(self, "_speak_button"):
+            self._speak_button.setText("Speak Italian" if italian else "Speak English")
 
     def _save_voice_prefs(self) -> None:
         self._capture_voice_reference()
@@ -889,27 +818,18 @@ class SleepyPanel(QWidget):
         dialog = _EpisodeIntakeDialog(self, initial, self._profiles)
         if dialog.exec() != QDialog.DialogCode.Accepted:
             return
-        name, parent, italian_docx, profile_key = dialog.values()
+        name, parent, profile_key = dialog.values()
         try:
             project = create_episode(
                 parent,
                 name,
-                italian_docx=italian_docx,
                 profile_key=profile_key,
             )
         except Exception as exc:
             self._fail(str(exc))
             return
         self._open_path(project)
-        if italian_docx:
-            italian_count, _english_count = scene_counts(*self._texts_for_counts())
-            self._log(
-                f"Italian narration stored ({italian_count} scenes). "
-                f"Chapter lock for this episode: {profile_key}. "
-                "Add the English Word file later from the Script tab."
-            )
-        else:
-            self._log(f"Episode created. Chapter lock for this episode: {profile_key}.")
+        self._log("Episode created. Paste or upload the narration on the Dubbing tab.")
 
     def _update_italian_narration(self) -> None:
         if not self._require_project():
@@ -991,7 +911,7 @@ class SleepyPanel(QWidget):
         italian_count, english_count = scene_counts(*self._texts_for_counts())
         self._log(
             f"English narration added ({english_count} scenes). "
-            f"Picture scenes stay Italian ({italian_count})."
+            f"Italian stays the spoken script ({italian_count} scenes)."
         )
         if italian_count and english_count and italian_count != english_count:
             self._log(
@@ -1002,7 +922,7 @@ class SleepyPanel(QWidget):
             self._status.setText("English narration added")
 
     def _browse_episode(self) -> None:
-        folder = QFileDialog.getExistingDirectory(self, "Open Sleepy episode")
+        folder = QFileDialog.getExistingDirectory(self, "Open episode")
         if folder:
             self._open_path(folder)
 
@@ -1015,7 +935,7 @@ class SleepyPanel(QWidget):
         path = os.path.abspath(path)
         if not is_sleepy_project(path):
             self._fail(
-                "That folder is not a Sleepy episode. "
+                "That folder is not an episode for this tab. "
                 "Create one here. Main projects stay on the Main tab."
             )
             return
@@ -1060,7 +980,8 @@ class SleepyPanel(QWidget):
         else:
             self._stills = align_stills(self._scenes, stored) if self._scenes else stored
         self._path_label.setText(path)
-        self._final_path.setText(ProjectLayout(path).final_with_audio)
+        if hasattr(self, "_final_path"):
+            self._final_path.setText(ProjectLayout(path).final_with_audio)
         self._refresh_profile_preview()
         self._update_counts()
         self._rebuild_still_list()
@@ -1137,6 +1058,8 @@ class SleepyPanel(QWidget):
         return ""
 
     def _store_prompt(self) -> None:
+        if not hasattr(self, "_prompt"):
+            return
         index = self._editing_index
         if index is None or not (0 <= index < len(self._stills)):
             return
@@ -1179,6 +1102,8 @@ class SleepyPanel(QWidget):
         self._show_still(row if row >= 0 else None)
 
     def _rebuild_still_list(self, select=None) -> None:
+        if not hasattr(self, "_still_list"):
+            return
         chosen = select
         if chosen is None and self._editing_index is not None and 0 <= self._editing_index < len(self._stills):
             current = self._stills[self._editing_index]
@@ -1548,6 +1473,8 @@ class SleepyPanel(QWidget):
 
     def _show_still_on_stills_tab(self, scene_id: int, beat: int) -> None:
         """Leave the Lightbox viewer on this still's prompt in the Stills tab."""
+        if not hasattr(self, "_still_list"):
+            return
         for index in range(self.inner_tabs.count()):
             if self.inner_tabs.tabText(index) == "Stills":
                 self.inner_tabs.setCurrentIndex(index)
@@ -1570,8 +1497,7 @@ class SleepyPanel(QWidget):
         if not (self.controller.gpu_owner() or self.controller.is_busy()):
             return True
         self._fail(
-            "The GPU is busy. Wait for the current run to finish. "
-            "HiDream and the cloned voice do not fit on the card together."
+            "The GPU is busy. Wait for the current run to finish."
         )
         return False
 
@@ -1684,38 +1610,67 @@ class SleepyPanel(QWidget):
                 return
             voice_scenes = self._scenes
         self._save_voice_prefs()
-        checkpoint = self._checkpoint.text().strip()
-        try:
-            validate_request(
-                self._language_value(),
-                self._ref_path.text().strip(),
-                self._ref_text.toPlainText().strip(),
-                checkpoint or None,
+        italian = language == "Italian"
+        if italian:
+            from narration.voxcpm_voice import (
+                VoiceCancelled as VoxCancelled,
+                VoiceRun as VoxRun,
+                synthesize_scenes as speak_italian,
+                validate_request as validate_italian,
             )
-        except Exception as exc:
-            self._fail(str(exc))
-            return
+            speak = speak_italian
+            cancelled = (VoiceCancelled, VoxCancelled)
+            try:
+                validate_italian()
+            except Exception as exc:
+                self._fail(str(exc))
+                return
+        else:
+            checkpoint = self._checkpoint.text().strip()
+            speak = synthesize_scenes
+            cancelled = VoiceCancelled
+            try:
+                validate_request(
+                    language,
+                    self._ref_path.text().strip(),
+                    self._ref_text.toPlainText().strip(),
+                    checkpoint or None,
+                )
+            except Exception as exc:
+                self._fail(str(exc))
+                return
         if not self.controller.reserve_gpu(_GPU_OWNER):
             owner = self.controller.gpu_owner() or "a pipeline run"
             self._fail(
-                f"The GPU is busy ({owner}). Wait until it is free. "
-                "HiDream and the cloned voice do not run together."
+                f"The GPU is busy ({owner}). Wait until it is free."
             )
             return
         layout = ProjectLayout(self._project)
         layout.ensure_dirs()
-        self._voice_run = VoiceRun()
-        worker = _VoiceWorker({
-            "scenes": voice_scenes,
-            "output_dir": layout.audio,
-            "timings_path": os.path.join(layout.audio, "timings.yaml"),
-            "language": self._language_value(),
-            "ref_audio": self._ref_path.text().strip(),
-            "ref_text": self._ref_text.toPlainText().strip(),
-            "model_dir": checkpoint or None,
-            "seed": int(self._seed.value()),
-            "replace_existing": self._replace_voice.isChecked(),
-        }, self._voice_run)
+        self._voice_run = VoxRun() if italian else VoiceRun()
+        if italian:
+            job = {
+                "scenes": voice_scenes,
+                "output_dir": layout.audio,
+                "timings_path": os.path.join(layout.audio, "timings.yaml"),
+                "rate": "+0%",
+                "replace_existing": self._replace_voice.isChecked(),
+            }
+            spoken = "Italian with the VoxCPM2 clone"
+        else:
+            job = {
+                "scenes": voice_scenes,
+                "output_dir": layout.audio,
+                "timings_path": os.path.join(layout.audio, "timings.yaml"),
+                "language": language,
+                "ref_audio": self._ref_path.text().strip(),
+                "ref_text": self._ref_text.toPlainText().strip(),
+                "model_dir": checkpoint or None,
+                "seed": int(self._seed.value()),
+                "replace_existing": self._replace_voice.isChecked(),
+            }
+            spoken = "English with the reference clip"
+        worker = _VoiceWorker(speak, job, self._voice_run, cancelled)
         thread = QThread()
         worker.moveToThread(thread)
         thread.started.connect(worker.run)
@@ -1727,7 +1682,7 @@ class SleepyPanel(QWidget):
         self._voice_thread = thread
         self._set_busy(True)
         self._status.setText("Loading the cloned voice…")
-        self._log(f"Speaking {self._language_value()} with the cloned voice.")
+        self._log(f"Speaking {spoken}.")
         thread.start()
 
     def _on_voice_progress(self, message: str) -> None:
