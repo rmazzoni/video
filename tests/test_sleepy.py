@@ -1038,6 +1038,80 @@ class SleepyPanelTests(unittest.TestCase):
         panel.deleteLater()
         app.processEvents()
 
+    def test_a_redub_marks_only_the_text_that_was_sent(self):
+        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+        from PyQt6.QtWidgets import QApplication
+        from ui.pipeline_controller import PipelineController
+        from ui.sleepy_panel import SleepyPanel
+
+        app = QApplication.instance() or QApplication([])
+        panel = SleepyPanel(PipelineController())
+        dubbing = panel._dubbing
+        with tempfile.TemporaryDirectory() as folder:
+            os.makedirs(os.path.join(folder, "output", "audio"), exist_ok=True)
+            Path(os.path.join(folder, "output", "scenes.yaml")).write_text(
+                "scenes:\n- {id: 1, text: Prima versione del paragrafo.}\n",
+                encoding="utf-8",
+            )
+            Path(os.path.join(folder, "output", "audio", "scene_001.mp3")).write_bytes(b"old")
+            panel._project = folder
+            dubbing.load_from_scenes()
+            sent = "Prima versione del paragrafo con la prima modifica."
+            dubbing._editors[1].setPlainText(sent)
+            dubbing._sent_text = {1: sent}
+            dubbing._on_scene_ready(1)
+            self.assertEqual(dubbing._spoken[1], sent)
+            self.assertIn("#22C55E", dubbing._preview_buttons[1].styleSheet())
+            dubbing._editors[1].setPlainText(sent + " E un'altra frase.")
+            self.assertIn("#F59E0B", dubbing._preview_buttons[1].styleSheet())
+            later = sent + " E un'altra frase."
+            dubbing._sent_text = {1: later}
+            Path(os.path.join(folder, "output", "audio", "scene_001.mp3")).write_bytes(b"new")
+            dubbing._on_scene_ready(1)
+            self.assertEqual(dubbing._spoken[1], later)
+            self.assertIn("#22C55E", dubbing._preview_buttons[1].styleSheet())
+        panel.deleteLater()
+        app.processEvents()
+
+    def test_selecting_a_two_line_paragraph_keeps_both_lines_editable(self):
+        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+        from PyQt6.QtWidgets import QApplication
+        from ui.pipeline_controller import PipelineController
+        from ui.sleepy_panel import SleepyPanel
+
+        app = QApplication.instance() or QApplication([])
+        panel = SleepyPanel(PipelineController())
+        dubbing = panel._dubbing
+        with tempfile.TemporaryDirectory() as folder:
+            os.makedirs(os.path.join(folder, "output"), exist_ok=True)
+            Path(os.path.join(folder, "output", "scenes.yaml")).write_text(
+                "scenes:\n"
+                "- {id: 1, text: A short first paragraph.}\n"
+                '- {id: 2, text: "Prima riga del paragrafo.\\nSeconda riga da modificare."}\n',
+                encoding="utf-8",
+            )
+            panel._project = folder
+            panel.resize(1100, 700)
+            panel.show()
+            dubbing.load_from_scenes()
+            app.processEvents()
+            self.assertEqual(dubbing._selected_sid, 1)
+            self.assertTrue(dubbing._tool_rows[2].isHidden())
+            dubbing._select_scene(2)
+            app.processEvents()
+            editor = dubbing._editors[2]
+            tools = dubbing._tool_rows[2]
+            card = dubbing._cards[2]
+            self.assertFalse(tools.isHidden())
+            self.assertEqual(editor.document().blockCount(), 2)
+            self.assertGreater(editor.height(), 48)
+            self.assertGreaterEqual(tools.height(), 20)
+            self.assertEqual(editor.verticalScrollBar().value(), 0)
+            self.assertGreater(tools.geometry().top(), editor.geometry().bottom())
+            self.assertGreaterEqual(card.minimumHeight(), editor.height() + tools.height())
+        panel.deleteLater()
+        app.processEvents()
+
     def test_replace_keeps_the_old_scene_number_for_the_old_paragraph(self):
         from ui.sleepy_dubbing import place_chapter_scenes
 

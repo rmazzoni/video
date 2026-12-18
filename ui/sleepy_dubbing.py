@@ -522,6 +522,7 @@ class SleepyDubbingTab(QWidget):
         self._bookmarks: dict = {}
         self._spoken: dict = {}
         self._spoken_voice: dict = {}
+        self._sent_text: dict = {}
         self._has_record: dict = {}
         self._baseline: dict = {}
         self._chapters: list = []
@@ -917,6 +918,7 @@ class SleepyDubbingTab(QWidget):
         self._bookmarks = {}
         self._spoken = {}
         self._spoken_voice = {}
+        self._sent_text = {}
         self._has_record = {}
         self._baseline = {}
         self._chapters = []
@@ -928,21 +930,44 @@ class SleepyDubbingTab(QWidget):
         self._chapter_empty.setVisible(False)
         self._cards_widget.setMinimumHeight(0)
 
+    def _invalidate_layout(self, layout) -> None:
+        """Drop cached row heights, including nested rows.
+
+        Showing the tool row does not clear the cached height of the column
+        inside the card. That cache still describes the text alone.
+        """
+        layout.invalidate()
+        for index in range(layout.count()):
+            nested = layout.itemAt(index).layout()
+            if nested is not None:
+                self._invalidate_layout(nested)
+
+    def _apply_box_height(self, widget, layout) -> None:
+        """Size the widget to its rows, then place those rows in the new height.
+
+        A card can stay at the height it had before the tool row was shown.
+        The row is then placed on top of the last line.
+        """
+        self._invalidate_layout(layout)
+        hint = max(0, layout.sizeHint().height())
+        if widget.minimumHeight() != hint:
+            widget.setMinimumHeight(hint)
+        if hint > 0 and widget.height() < hint:
+            widget.resize(max(widget.width(), 1), hint)
+        rect = widget.contentsRect()
+        if rect.height() < hint:
+            rect.setHeight(hint)
+        if layout.geometry() != rect:
+            layout.setGeometry(rect)
+
     def _fit_cards(self) -> None:
         """Keep every card at its own height inside the scroll area."""
         for card in self._cards.values():
             card_layout = card.layout()
-            if card_layout is None:
+            if card_layout is None or card.isHidden():
                 continue
-            card_layout.activate()
-            hint = max(0, card_layout.sizeHint().height())
-            if card.minimumHeight() != hint:
-                card.setMinimumHeight(hint)
-        layout = self._cards_layout
-        layout.activate()
-        height = max(0, layout.sizeHint().height())
-        if self._cards_widget.minimumHeight() != height:
-            self._cards_widget.setMinimumHeight(height)
+            self._apply_box_height(card, card_layout)
+        self._apply_box_height(self._cards_widget, self._cards_layout)
 
     def _populate(
         self,
@@ -1100,12 +1125,21 @@ class SleepyDubbingTab(QWidget):
 
         def _resize(edit=editor):
             last = edit.document().lastBlock()
-            document_height = math.ceil(edit.blockBoundingGeometry(last).bottom())
+            # Content coordinates, so a scrolled view still counts every line.
+            rect = edit.blockBoundingGeometry(last).translated(edit.contentOffset())
+            # The last block ends above the document margin. Leave that margin
+            # in the editor, or the last line sits a couple of pixels too low.
+            document_height = math.ceil(
+                rect.bottom() - edit.contentOffset().y() + edit.document().documentMargin()
+            )
             margins = edit.contentsMargins()
             chrome = margins.top() + margins.bottom() + edit.frameWidth() * 2 + 12
             target = max(48, document_height + chrome)
             if edit.height() != target:
                 edit.setFixedHeight(target)
+            bar = edit.verticalScrollBar()
+            if bar.value() != 0:
+                bar.setValue(0)
             self._fit_cards()
 
         def _on_resize(event, edit=editor, resize=_resize):
@@ -1198,6 +1232,9 @@ class SleepyDubbingTab(QWidget):
             self._apply_card_state(scene_id)
         title = self._chapters[self._chapter_index]["title"] if self._chapters else "Paragraph"
         self._status.setText(f"{title} · { _STATUS_TIP[self._state(scene_id)] }.")
+        # The tool row appears under the selected paragraph. Grow the card
+        # so that row does not cover the last line of the text.
+        self._fit_cards()
 
     def _state(self, scene_id: int) -> str:
         editor = self._editors.get(scene_id)
@@ -1996,6 +2033,14 @@ class SleepyDubbingTab(QWidget):
             self._restore_preview_buttons()
             return
         self.save(quiet=True)
+        self._release_player()
+        pending = {}
+        for scene in scenes:
+            try:
+                pending[int(scene["id"])] = str(scene.get("text") or "").strip()
+            except (KeyError, TypeError, ValueError):
+                continue
+        self._sent_text = pending
         language = self.voice_language()
         if language == "Italian":
             from narration.voxcpm_voice import (
@@ -2097,12 +2142,16 @@ class SleepyDubbingTab(QWidget):
 
     def _on_scene_ready(self, scene_id: int) -> None:
         editor = self._editors.get(scene_id)
-        spoken = editor.toPlainText().strip() if editor is not None else ""
+        sent = self._sent_text.get(scene_id)
+        if sent is None and editor is not None:
+            sent = editor.toPlainText().strip()
+        spoken = str(sent or "")
         self._spoken[scene_id] = spoken
         self._baseline[scene_id] = spoken
         self._spoken_voice[scene_id] = self.voice_language()
         self._has_record[scene_id] = True
-        self._dirty[scene_id] = False
+        current = editor.toPlainText().strip() if editor is not None else ""
+        self._dirty[scene_id] = current != spoken
         self._rates[scene_id] = rate_percent(self._speed.value())
         self._apply_card_state(scene_id)
         self._update_segment_badges(scene_id)
@@ -2611,8 +2660,24 @@ class SleepyDubbingTab(QWidget):
             pass
         if chain:
             self._full_player.playbackStateChanged.connect(self._on_playback_state)
+        # A redub replaces the same scene file. The player keeps the previous
+        # audio unless the source is cleared before the new file is set.
+        self._full_player.stop()
+        self._full_player.setSource(QUrl())
         self._full_player.setSource(QUrl.fromLocalFile(os.path.abspath(path)))
         self._full_player.play()
+
+    def _release_player(self) -> None:
+        """Drop the open scene file so the next dub can replace it."""
+        player = self._full_player
+        if player is None:
+            return
+        try:
+            player.playbackStateChanged.disconnect(self._on_playback_state)
+        except Exception:
+            pass
+        player.stop()
+        player.setSource(QUrl())
 
     def _on_playback_state(self, state) -> None:
         if state == QMediaPlayer.PlaybackState.StoppedState:
