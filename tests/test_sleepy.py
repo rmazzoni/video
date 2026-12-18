@@ -1038,6 +1038,38 @@ class SleepyPanelTests(unittest.TestCase):
         panel.deleteLater()
         app.processEvents()
 
+    def test_replace_keeps_the_old_scene_number_for_the_old_paragraph(self):
+        from ui.sleepy_dubbing import place_chapter_scenes
+
+        chapters, scenes, removed = place_chapter_scenes(
+            [
+                {"title": "Chapter 1", "scene_ids": [1]},
+                {"title": "Chapter 2", "scene_ids": [2]},
+            ],
+            [
+                {"id": 1, "text": "Opening paragraph.", "caption": ""},
+                {"id": 2, "text": "The whole pasted block.", "caption": ""},
+            ],
+            1,
+            [
+                {"text": "First paragraph of the new paste.", "caption": ""},
+                {"text": "Second paragraph of the new paste.", "caption": ""},
+            ],
+            replace=True,
+        )
+        self.assertEqual(removed, [2])
+        self.assertEqual(chapters[0]["scene_ids"], [1])
+        self.assertEqual(chapters[1]["scene_ids"], [3, 4])
+        self.assertEqual(
+            [scene["text"] for scene in scenes],
+            [
+                "Opening paragraph.",
+                "First paragraph of the new paste.",
+                "Second paragraph of the new paste.",
+            ],
+        )
+        self.assertNotIn(2, [scene["id"] for scene in scenes])
+
     def test_paste_adds_to_the_open_chapter_only(self):
         os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
         import yaml

@@ -385,7 +385,9 @@ def place_chapter_scenes(chapters, scenes, chapter_index, new_scenes, *, replace
         for scene_id in removed:
             by_id.pop(scene_id, None)
     used = set(by_id)
-    next_id = max(used, default=0) + 1
+    # A removed paragraph keeps its number. The next paragraph must not
+    # inherit that number, or the old text and audio come back with it.
+    next_id = max(used | set(removed), default=0) + 1
     fresh_ids = []
     for row in new_scenes or []:
         if not isinstance(row, dict):
@@ -1786,6 +1788,16 @@ class SleepyDubbingTab(QWidget):
         except Exception as exc:
             self.host._fail(str(exc))
             return
+        for scene in scenes:
+            try:
+                scene_id = int(scene["id"])
+            except (KeyError, TypeError, ValueError):
+                continue
+            row = snapshot.get(scene_id)
+            if not isinstance(row, dict):
+                continue
+            if str(row.get("dubbed") or "").strip() != str(scene.get("text") or "").strip():
+                snapshot.pop(scene_id, None)
         for scene_id in removed:
             path = self._audio_path(scene_id)
             if path and os.path.isfile(path):
