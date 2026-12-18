@@ -10,8 +10,8 @@ from __future__ import annotations
 import re
 from typing import List, Sequence, Tuple
 
-MAX_WORDS_PER_CHUNK = 25
-CLAUSE_PAUSE_MS = 120
+MAX_WORDS_PER_CHUNK = 28
+CLAUSE_PAUSE_MS = 60
 SENTENCE_PAUSE_MS = 280
 TAIL_MS = 30
 FADE_MS = 10

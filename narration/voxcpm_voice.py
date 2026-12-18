@@ -10,7 +10,7 @@ The LoRA folder is named for the 3090 that trained it. Rendering uses the
 - Base model: D:\\voice\\models\\VoxCPM2
 - LoRA: D:\\voice\\runs\\roberto_mazzoni_taylor_made_e8_r32_3090\\step_0000100
 - Reference clip: D:\\voice\\data\\it_news2\\clips\\c00004.wav
-- cfg 2.1, 16 diffusion steps, seed 1234
+- cfg 2.0, 15 diffusion steps, seed 1234
 """
 
 from __future__ import annotations
@@ -40,8 +40,8 @@ REF_TEXT = (
     "un disegno di legge sulla semplificazione amministrativa, e le reazioni "
     "sono arrivate subito."
 )
-CFG_VALUE = 2.1
-STEPS = 16
+CFG_VALUE = 2.0
+STEPS = 15
 SEED = 1234
 
 VOICE_PYTHON = Path(r"D:\voice\venv\Scripts\python.exe")
@@ -107,16 +107,35 @@ def rate_factor(rate: str) -> float:
     return min(2.0, max(0.5, 1.0 + percent / 100.0))
 
 
-def text_token(text: str, rate: str = "+0%") -> str:
+def text_token(
+    text: str,
+    rate: str = "+0%",
+    cfg: Optional[float] = None,
+    steps: Optional[int] = None,
+    seed: Optional[int] = None,
+    max_words: Optional[int] = None,
+    clause_pause_ms: Optional[int] = None,
+    sentence_pause_ms: Optional[int] = None,
+) -> str:
+    """Hash the text and the render settings that change the audio."""
+    cfg_value = CFG_VALUE if cfg is None else float(cfg)
+    step_count = STEPS if steps is None else int(steps)
+    seed_value = SEED if seed is None else int(seed)
+    word_limit = MAX_WORDS_PER_CHUNK if max_words is None else int(max_words)
+    clause_pause = CLAUSE_PAUSE_MS if clause_pause_ms is None else int(clause_pause_ms)
+    sentence_pause = SENTENCE_PAUSE_MS if sentence_pause_ms is None else int(sentence_pause_ms)
     payload = "\n".join([
         VOICE_ID,
         str(MODEL_DIR),
         str(LORA_DIR),
         str(REF_WAV),
         REF_TEXT,
-        f"{CFG_VALUE:.1f}",
-        str(STEPS),
-        str(SEED),
+        f"{cfg_value:.1f}",
+        str(step_count),
+        str(seed_value),
+        str(word_limit),
+        str(clause_pause),
+        str(sentence_pause),
         f"{rate_factor(rate):.4f}",
         str(text or "").strip(),
     ])
@@ -536,8 +555,18 @@ def synthesize_scenes(
     replace_existing: bool = False,
     on_progress: Optional[Callable[[str], None]] = None,
     voice_run: Optional[VoiceRun] = None,
+    cfg: Optional[float] = None,
+    steps: Optional[int] = None,
+    max_words_per_chunk: Optional[int] = None,
+    clause_pause_ms: Optional[int] = None,
+    sentence_pause_ms: Optional[int] = None,
 ) -> Dict[int, float]:
     """Write scene_NNN.mp3 and timings.yaml. The clone stays loaded between paragraphs."""
+    cfg_value = CFG_VALUE if cfg is None else float(cfg)
+    step_count = STEPS if steps is None else int(steps)
+    word_limit = MAX_WORDS_PER_CHUNK if max_words_per_chunk is None else int(max_words_per_chunk)
+    clause_pause = CLAUSE_PAUSE_MS if clause_pause_ms is None else int(clause_pause_ms)
+    sentence_pause = SENTENCE_PAUSE_MS if sentence_pause_ms is None else int(sentence_pause_ms)
     gpu = _VOICE.prepare()
     if voice_run is not None and voice_run.cancelled():
         raise VoiceCancelled("Voice cancelled.")
@@ -571,7 +600,18 @@ def synthesize_scenes(
         text = str(scene.get("text") or "").strip()
         if not text:
             raise RuntimeError(f"Scene {scene_id} has no narration text.")
-        token = text_token(text, rate)
+        raw_seed = scene.get("seed")
+        used_seed = SEED if raw_seed is None else int(raw_seed)
+        token = text_token(
+            text,
+            rate,
+            cfg=cfg_value,
+            steps=step_count,
+            seed=used_seed,
+            max_words=word_limit,
+            clause_pause_ms=clause_pause,
+            sentence_pause_ms=sentence_pause,
+        )
         tokens[scene_id] = token
         mp3_path = os.path.join(output_dir, f"scene_{scene_id:03d}.mp3")
         stored = manifest.get(scene_id, manifest.get(str(scene_id)))
@@ -582,7 +622,11 @@ def synthesize_scenes(
             and scene_id in timings
         ):
             continue
-        pending.append({"id": scene_id, "text": text})
+        pending.append({
+            "id": scene_id,
+            "text": text,
+            "seed": None if raw_seed is None else int(raw_seed),
+        })
 
     def _report(message: str) -> None:
         if on_progress:
@@ -594,7 +638,7 @@ def synthesize_scenes(
 
     _report(
         f"Speaking Italian on {gpu_label(gpu)} "
-        f"(VoxCPM2, cfg {CFG_VALUE}, {STEPS} steps, seed {SEED})."
+        f"(VoxCPM2, cfg {cfg_value}, {step_count} steps)."
     )
 
     wav_for: Dict[int, str] = {}
@@ -603,24 +647,27 @@ def synthesize_scenes(
         scene_id = int(scene["id"])
         wav_path = os.path.join(output_dir, f"scene_{scene_id:03d}.vox.wav")
         wav_for[scene_id] = wav_path
-        job_scenes.append({
+        entry = {
             "id": scene_id,
             "text": scene["text"],
             "wav": wav_path,
-        })
+        }
+        if scene.get("seed") is not None:
+            entry["seed"] = int(scene["seed"])
+        job_scenes.append(entry)
 
     job = {
         "model": str(MODEL_DIR),
         "lora": str(LORA_DIR),
         "ref_audio": str(REF_WAV),
         "ref_text": REF_TEXT,
-        "cfg": CFG_VALUE,
-        "steps": STEPS,
+        "cfg": cfg_value,
+        "steps": step_count,
         "seed": SEED,
         "lang": "it",
-        "max_words_per_chunk": MAX_WORDS_PER_CHUNK,
-        "clause_pause_ms": CLAUSE_PAUSE_MS,
-        "sentence_pause_ms": SENTENCE_PAUSE_MS,
+        "max_words_per_chunk": word_limit,
+        "clause_pause_ms": clause_pause,
+        "sentence_pause_ms": sentence_pause,
         "scenes": job_scenes,
     }
     _speak_job(

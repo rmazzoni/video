@@ -743,6 +743,9 @@ class SleepyPanel(QWidget):
     def _save_voice_prefs(self) -> None:
         self._capture_voice_reference()
         self._prefs["checkpoint"] = self._checkpoint.text().strip()
+        dubbing = getattr(self, "_dubbing", None)
+        if dubbing is not None and hasattr(dubbing, "render_prefs"):
+            self._prefs.update(dubbing.render_prefs())
         if self._project:
             self._prefs = remember_project(self._prefs, self._project)
         save_app_prefs(self._config_dir, self._prefs)

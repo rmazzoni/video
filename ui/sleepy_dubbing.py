@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import math
 import os
+import random
 import re
 import subprocess
 import sys
@@ -31,6 +32,7 @@ from PyQt6.QtWidgets import (
     QComboBox,
     QDialog,
     QDialogButtonBox,
+    QDoubleSpinBox,
     QFileDialog,
     QHBoxLayout,
     QInputDialog,
@@ -46,6 +48,7 @@ from PyQt6.QtWidgets import (
     QScrollArea,
     QSizePolicy,
     QSlider,
+    QSpinBox,
     QSplitter,
     QVBoxLayout,
     QWidget,
@@ -521,6 +524,8 @@ class SleepyDubbingTab(QWidget):
         self._bookmarks: dict = {}
         self._spoken: dict = {}
         self._spoken_voice: dict = {}
+        self._seeds: dict = {}
+        self._regen_buttons: dict = {}
         self._sent_text: dict = {}
         self._has_record: dict = {}
         self._baseline: dict = {}
@@ -602,6 +607,46 @@ class SleepyDubbingTab(QWidget):
         )
         self._voice.currentIndexChanged.connect(self._on_voice_changed)
 
+        prefs = getattr(self.host, "_prefs", None) or {}
+
+        def _bounded_float(key: str, default: float, low: float, high: float) -> float:
+            try:
+                value = float(prefs.get(key, default))
+            except (TypeError, ValueError):
+                value = float(default)
+            return min(high, max(low, value))
+
+        def _pref_int(key: str, default: int) -> int:
+            try:
+                return int(prefs.get(key, default))
+            except (TypeError, ValueError):
+                return int(default)
+
+        self._chunk_words = _pref_int("vox_max_words", 28)
+        self._clause_pause_ms = _pref_int("vox_clause_pause_ms", 60)
+        self._sentence_pause_ms = _pref_int("vox_sentence_pause_ms", 280)
+
+        self._guidance = QDoubleSpinBox()
+        self._guidance.setRange(1.0, 3.5)
+        self._guidance.setSingleStep(0.1)
+        self._guidance.setDecimals(1)
+        self._guidance.setFixedHeight(28)
+        self._guidance.setToolTip("Guidance (cfg) for every paragraph")
+        self._guidance.blockSignals(True)
+        self._guidance.setValue(_bounded_float("vox_cfg", 2.0, 1.0, 3.5))
+        self._guidance.blockSignals(False)
+        self._guidance.valueChanged.connect(self._persist_render_prefs)
+
+        self._steps = QSpinBox()
+        self._steps.setRange(5, 30)
+        self._steps.setSingleStep(1)
+        self._steps.setFixedHeight(28)
+        self._steps.setToolTip("Diffusion steps for every paragraph")
+        self._steps.blockSignals(True)
+        self._steps.setValue(min(30, max(5, _pref_int("vox_steps", 15))))
+        self._steps.blockSignals(False)
+        self._steps.valueChanged.connect(self._persist_render_prefs)
+
         export_text = QPushButton("Export text")
         export_text.setToolTip("Save the edited narration as a .txt file in the project output folder")
         export_text.clicked.connect(self.export_text)
@@ -643,6 +688,10 @@ class SleepyDubbingTab(QWidget):
         bar.addWidget(self._play_btn)
         bar.addWidget(QLabel("Voice:"))
         bar.addWidget(self._voice)
+        bar.addWidget(QLabel("Guidance:"))
+        bar.addWidget(self._guidance)
+        bar.addWidget(QLabel("Steps:"))
+        bar.addWidget(self._steps)
         bar.addWidget(export_text)
         bar.addWidget(export)
         bar.addWidget(find)
@@ -840,6 +889,10 @@ class SleepyDubbingTab(QWidget):
         for button in self._toolbar:
             button.setEnabled(not busy)
         self._voice.setEnabled(not busy)
+        self._guidance.setEnabled(not busy)
+        self._steps.setEnabled(not busy)
+        for button in self._regen_buttons.values():
+            button.setEnabled(not busy)
         if not busy:
             self._update_dub_btn()
             self._update_save_btn()
@@ -913,6 +966,8 @@ class SleepyDubbingTab(QWidget):
         self._bookmarks = {}
         self._spoken = {}
         self._spoken_voice = {}
+        self._seeds = {}
+        self._regen_buttons = {}
         self._sent_text = {}
         self._has_record = {}
         self._baseline = {}
@@ -1033,6 +1088,12 @@ class SleepyDubbingTab(QWidget):
         voice = str(entry.get("spoken_voice") or "").strip()
         if voice:
             self._spoken_voice[scene_id] = voice
+        seed = entry.get("seed")
+        if seed is not None:
+            try:
+                self._seeds[scene_id] = int(seed)
+            except (TypeError, ValueError):
+                pass
         self._has_record[scene_id] = bool(entry)
 
         card = QWidget()
@@ -1085,6 +1146,13 @@ class SleepyDubbingTab(QWidget):
         preview.clicked.connect(
             lambda _checked=False, sid=scene_id: (self._select_scene(sid), self.preview_segment(sid))
         )
+        regenerate = QPushButton("Regenerate")
+        regenerate.setFixedHeight(28)
+        regenerate.setToolTip("Pick a new seed and speak only this paragraph again.")
+        regenerate.clicked.connect(
+            lambda _checked=False, sid=scene_id: self.regenerate_paragraph(sid)
+        )
+        self._regen_buttons[scene_id] = regenerate
         deepl = QPushButton("DeepL")
         deepl.setFixedHeight(28)
         deepl.setToolTip("Select this translation and send Ctrl+C twice to DeepL")
@@ -1185,11 +1253,17 @@ class SleepyDubbingTab(QWidget):
         column.addWidget(editor)
         column.addWidget(tools)
         self._tool_rows[scene_id] = tools
-        row.addWidget(preview, 0, Qt.AlignmentFlag.AlignTop)
+        marks = QWidget()
+        marks_layout = QVBoxLayout(marks)
+        marks_layout.setSpacing(4)
+        marks_layout.setContentsMargins(0, 0, 0, 0)
+        marks_layout.addWidget(preview, 0, Qt.AlignmentFlag.AlignHCenter)
+        marks_layout.addWidget(regenerate)
+        row.addWidget(marks, 0, Qt.AlignmentFlag.AlignTop)
         row.addLayout(column, 1)
 
         for widget in [card, *card.findChildren(QWidget)]:
-            if widget is preview:
+            if widget is preview or widget is regenerate:
                 continue
             widget.setProperty("dubSceneId", scene_id)
             widget.installEventFilter(self)
@@ -1626,6 +1700,8 @@ class SleepyDubbingTab(QWidget):
                 row["spoken"] = self._spoken[scene_id]
             if scene_id in self._spoken_voice:
                 row["spoken_voice"] = self._spoken_voice[scene_id]
+            if scene_id in self._seeds:
+                row["seed"] = int(self._seeds[scene_id])
             data[scene_id] = row
             self._has_record[scene_id] = True
         try:
@@ -1766,6 +1842,8 @@ class SleepyDubbingTab(QWidget):
                 row["spoken"] = self._spoken[scene_id]
             if scene_id in self._spoken_voice:
                 row["spoken_voice"] = self._spoken_voice[scene_id]
+            if scene_id in self._seeds:
+                row["seed"] = int(self._seeds[scene_id])
             data[scene_id] = row
         return data
 
@@ -2019,6 +2097,86 @@ class SleepyDubbingTab(QWidget):
             button.setText("…")
         self._start_voice([{"id": scene_id, "text": text}], replace=True)
 
+    def regenerate_paragraph(self, scene_id: int) -> None:
+        """Give this paragraph a new seed and speak only that paragraph."""
+        if self._synthesis_busy or scene_id not in self._editors:
+            return
+        text = self._spoken_text(scene_id)
+        if not text:
+            self._status.setText(f"Paragraph {scene_id} has nothing to speak.")
+            return
+        self._select_scene(scene_id)
+        seed = self._fresh_seed(self._seeds.get(scene_id))
+        self._seeds[scene_id] = seed
+        self._play_sid = scene_id
+        button = self._preview_buttons.get(scene_id)
+        if button is not None:
+            button.setEnabled(False)
+            button.setText("…")
+        regen = self._regen_buttons.get(scene_id)
+        if regen is not None:
+            regen.setEnabled(False)
+        self._start_voice([{"id": scene_id, "text": text, "seed": seed}], replace=True)
+
+    def _fresh_seed(self, previous: int | None = None) -> int:
+        seed = random.randrange(1, 2_147_483_647)
+        while previous is not None and seed == int(previous):
+            seed = random.randrange(1, 2_147_483_647)
+        return seed
+
+    def _ensure_seed(self, scene_id: int) -> int:
+        seed = self._seeds.get(scene_id)
+        if seed is None:
+            seed = self._fresh_seed()
+            self._seeds[scene_id] = seed
+        return int(seed)
+
+    def _scenes_for_voice(self, scenes: list) -> list:
+        """Italian jobs carry each paragraph's own seed. Other languages stay as given."""
+        if self.voice_language() != "Italian":
+            return scenes
+        prepared = []
+        for scene in scenes:
+            try:
+                scene_id = int(scene["id"])
+            except (KeyError, TypeError, ValueError):
+                continue
+            text = str(scene.get("text") or "").strip()
+            if scene.get("seed") is None:
+                seed = self._ensure_seed(scene_id)
+            else:
+                seed = int(scene["seed"])
+                self._seeds[scene_id] = seed
+            prepared.append({"id": scene_id, "text": text, "seed": seed})
+        return prepared
+
+    def render_prefs(self) -> dict:
+        return {
+            "vox_cfg": float(self._guidance.value()),
+            "vox_steps": int(self._steps.value()),
+            "vox_max_words": int(self._chunk_words),
+            "vox_clause_pause_ms": int(self._clause_pause_ms),
+            "vox_sentence_pause_ms": int(self._sentence_pause_ms),
+        }
+
+    def _persist_render_prefs(self, *_args) -> None:
+        prefs = getattr(self.host, "_prefs", None)
+        if isinstance(prefs, dict):
+            prefs.update(self.render_prefs())
+        save = getattr(self.host, "_save_voice_prefs", None)
+        if callable(save):
+            save()
+
+    def _italian_job_settings(self) -> dict:
+        prefs = self.render_prefs()
+        return {
+            "cfg": prefs["vox_cfg"],
+            "steps": prefs["vox_steps"],
+            "max_words_per_chunk": prefs["vox_max_words"],
+            "clause_pause_ms": prefs["vox_clause_pause_ms"],
+            "sentence_pause_ms": prefs["vox_sentence_pause_ms"],
+        }
+
     def _clear_redub_arm(self) -> None:
         self._redub_armed = False
 
@@ -2083,12 +2241,13 @@ class SleepyDubbingTab(QWidget):
                 self._restore_preview_buttons()
                 return
             job = {
-                "scenes": scenes,
+                "scenes": self._scenes_for_voice(scenes),
                 "output_dir": "",
                 "timings_path": "",
                 "rate": "+0%",
                 "replace_existing": replace,
             }
+            job.update(self._italian_job_settings())
             voice_run = VoxRun()
             spoken = "Italian with the VoxCPM2 clone"
         else:
@@ -2215,6 +2374,9 @@ class SleepyDubbingTab(QWidget):
         for scene_id, button in self._preview_buttons.items():
             button.setEnabled(True)
             self._apply_card_state(scene_id)
+        if not self._synthesis_busy:
+            for button in self._regen_buttons.values():
+                button.setEnabled(True)
 
     def _clear_thread(self) -> None:
         thread = self._thread

@@ -51,6 +51,11 @@ DEFAULT_APP_PREFS = {
     "reference_wav_en": "",
     "reference_transcript_en": "",
     "checkpoint": "",
+    "vox_cfg": 2.0,
+    "vox_steps": 15,
+    "vox_max_words": 28,
+    "vox_clause_pause_ms": 60,
+    "vox_sentence_pause_ms": 280,
 }
 
 _REFERENCE_FIELDS = {

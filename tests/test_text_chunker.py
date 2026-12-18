@@ -24,6 +24,11 @@ def _words(text: str) -> int:
 
 
 class SplitterTests(unittest.TestCase):
+    def test_defaults_are_twenty_eight_words_and_a_short_clause_pause(self):
+        self.assertEqual(MAX_WORDS_PER_CHUNK, 28)
+        self.assertEqual(CLAUSE_PAUSE_MS, 60)
+        self.assertEqual(SENTENCE_PAUSE_MS, 280)
+
     def test_short_sentences_stay_whole(self):
         pieces = split_paragraph("Ciao. Come stai? Bene!")
         self.assertEqual(pieces, [
@@ -112,8 +117,8 @@ class SplitterTests(unittest.TestCase):
         self.assertGreaterEqual(_words(pieces[1][0]), 5)
         self.assertLess(_words(pieces[0][0]), 30)
 
-    def test_twenty_six_words_without_punctuation_stay_together(self):
-        sentence = " ".join(["parola"] * 26) + "."
+    def test_twenty_nine_words_without_punctuation_stay_together(self):
+        sentence = " ".join(["parola"] * 29) + "."
         self.assertGreater(_words(sentence), MAX_WORDS_PER_CHUNK)
         self.assertEqual(split_paragraph(sentence), [(sentence, "end")])
 
@@ -132,7 +137,7 @@ class StitchTests(unittest.TestCase):
         sentence = pause_samples("sentence", rate)
         self.assertEqual(clause, int(round(rate * CLAUSE_PAUSE_MS / 1000)))
         self.assertEqual(sentence, int(round(rate * SENTENCE_PAUSE_MS / 1000)))
-        self.assertEqual(clause, 5760)
+        self.assertEqual(clause, 2880)
         self.assertEqual(sentence, 13440)
         self.assertEqual(pause_samples("end", rate), 0)
 

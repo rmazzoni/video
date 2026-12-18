@@ -72,8 +72,8 @@ class ItalianVoiceContractTests(unittest.TestCase):
 
     def test_keeper_is_the_chosen_render(self):
         self.assertEqual(VOICE_ID, "voxcpm2-it")
-        self.assertEqual(CFG_VALUE, 2.1)
-        self.assertEqual(STEPS, 16)
+        self.assertEqual(CFG_VALUE, 2.0)
+        self.assertEqual(STEPS, 15)
         self.assertEqual(SEED, 1234)
         self.assertTrue(str(MODEL_DIR).endswith(os.path.join("models", "VoxCPM2")))
         self.assertTrue(str(LORA_DIR).endswith(os.path.join("step_0000100")))
@@ -95,6 +95,12 @@ class ItalianVoiceContractTests(unittest.TestCase):
         self.assertAlmostEqual(rate_factor("+0%"), 1.0)
         self.assertNotEqual(text_token("Ciao.", "+0%"), text_token("Ciao.", "-2%"))
         self.assertNotEqual(text_token("Ciao.", "+0%"), text_token("Buonasera.", "+0%"))
+        self.assertNotEqual(text_token("Ciao.", "+0%", seed=1), text_token("Ciao.", "+0%", seed=2))
+        self.assertNotEqual(text_token("Ciao.", "+0%", cfg=2.0), text_token("Ciao.", "+0%", cfg=2.5))
+        self.assertEqual(
+            text_token("Ciao.", "+0%"),
+            text_token("Ciao.", "+0%", cfg=CFG_VALUE, steps=STEPS, seed=SEED),
+        )
 
     def test_short_sentences_split_before_the_model(self):
         pieces = split_paragraph("Ciao. Come stai?")
@@ -106,6 +112,9 @@ class ItalianVoiceContractTests(unittest.TestCase):
         self.assertIn("stitch_chunks(", source)
         self.assertLess(source.index('print(f"SPEAK'), source.index("model.generate("))
         self.assertIn("fixed_seed", source)
+        self.assertIn('job.get("cfg", 2.0)', source)
+        self.assertIn('job.get("steps", 15)', source)
+        self.assertIn('scene.get("seed", fixed_seed)', source)
 
     def test_selects_the_4080_super_and_skips_the_3090(self):
         gpu = select_inference_gpu([
@@ -239,9 +248,13 @@ class ItalianVoiceContractTests(unittest.TestCase):
                     self.assertEqual(process.env["CUDA_VISIBLE_DEVICES"], "GPU-SUPER")
                     self.assertNotIn("3090", process.env["CUDA_VISIBLE_DEVICES"])
                     self.assertEqual(process.env["CUDA_DEVICE_ORDER"], "PCI_BUS_ID")
-                    self.assertEqual(process.job["cfg"], 2.1)
-                    self.assertEqual(process.job["steps"], 16)
+                    self.assertEqual(process.job["cfg"], 2.0)
+                    self.assertEqual(process.job["steps"], 15)
                     self.assertEqual(process.job["seed"], 1234)
+                    self.assertEqual(process.job["max_words_per_chunk"], 28)
+                    self.assertEqual(process.job["clause_pause_ms"], 60)
+                    self.assertEqual(process.job["sentence_pause_ms"], 280)
+                    self.assertNotIn("seed", process.job["scenes"][0])
                     self.assertEqual(process.job["lang"], "it")
                     self.assertTrue(process.job["lora"].endswith("step_0000100"))
                     self.assertTrue(
@@ -263,6 +276,28 @@ class ItalianVoiceContractTests(unittest.TestCase):
                     )
                     self.assertEqual(len(launched), 1)
                     self.assertEqual(len(process.speaks), 2)
+                    synthesize_scenes(
+                        [
+                            {"id": 1, "text": "Buonasera. Questa è una prova.", "seed": 4242},
+                            {"id": 2, "text": "Seconda scena.", "seed": 4343},
+                        ],
+                        folder,
+                        timings,
+                        rate="+0%",
+                        replace_existing=True,
+                        cfg=2.4,
+                        steps=18,
+                        max_words_per_chunk=28,
+                        clause_pause_ms=60,
+                        sentence_pause_ms=280,
+                    )
+                    self.assertEqual(process.job["cfg"], 2.4)
+                    self.assertEqual(process.job["steps"], 18)
+                    self.assertEqual(process.job["seed"], 1234)
+                    self.assertEqual(
+                        [scene["seed"] for scene in process.job["scenes"]],
+                        [4242, 4343],
+                    )
         finally:
             shutdown_italian_voice()
 

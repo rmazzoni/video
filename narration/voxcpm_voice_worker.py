@@ -123,8 +123,8 @@ def _speak_loaded(model, job: dict) -> None:
     ref_audio = str(job.get("ref_audio") or "")
     ref_text = str(job.get("ref_text") or "").strip()
     sample_rate = int(model.tts_model.sample_rate)
-    cfg = float(job.get("cfg", 2.1))
-    steps = int(job.get("steps", 16))
+    cfg = float(job.get("cfg", 2.0))
+    steps = int(job.get("steps", 15))
     fixed_seed = job.get("seed", 1234)
     max_words = _job_int(job, "max_words_per_chunk", MAX_WORDS_PER_CHUNK)
     clause_pause = _job_int(job, "clause_pause_ms", CLAUSE_PAUSE_MS)
@@ -147,6 +147,7 @@ def _speak_loaded(model, job: dict) -> None:
         rendered = []
         try:
             for chunk_index, (text, break_type) in enumerate(chunks):
+                scene_seed = scene.get("seed", fixed_seed)
                 audio = model.generate(
                     text=text,
                     prompt_wav_path=ref_audio,
@@ -154,7 +155,7 @@ def _speak_loaded(model, job: dict) -> None:
                     reference_wav_path=ref_audio,
                     cfg_value=cfg,
                     inference_timesteps=steps,
-                    seed=None if fixed_seed is None else int(fixed_seed) + chunk_index,
+                    seed=None if scene_seed is None else int(scene_seed) + chunk_index,
                 )
                 rendered.append((_as_mono(audio), break_type))
         except SystemExit:

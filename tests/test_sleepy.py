@@ -848,6 +848,19 @@ class SleepyPanelTests(unittest.TestCase):
         self.assertFalse(dubbing._find_panel.isVisible())
         bar_labels = [label.text() for label in dubbing.findChildren(QLabel)]
         self.assertNotIn("Speed:", bar_labels)
+        self.assertIn("Guidance:", bar_labels)
+        self.assertIn("Steps:", bar_labels)
+        self.assertEqual(dubbing._guidance.minimum(), 1.0)
+        self.assertEqual(dubbing._guidance.maximum(), 3.5)
+        self.assertAlmostEqual(dubbing._guidance.singleStep(), 0.1)
+        self.assertAlmostEqual(dubbing._guidance.value(), float(panel._prefs["vox_cfg"]))
+        self.assertEqual(dubbing._steps.minimum(), 5)
+        self.assertEqual(dubbing._steps.maximum(), 30)
+        self.assertEqual(dubbing._steps.singleStep(), 1)
+        self.assertEqual(dubbing._steps.value(), int(panel._prefs["vox_steps"]))
+        self.assertEqual(dubbing._chunk_words, int(panel._prefs["vox_max_words"]))
+        self.assertEqual(dubbing._clause_pause_ms, int(panel._prefs["vox_clause_pause_ms"]))
+        self.assertEqual(dubbing._sentence_pause_ms, int(panel._prefs["vox_sentence_pause_ms"]))
         from PyQt6.QtGui import QShortcut
         self.assertTrue(any(
             shortcut.key().toString() == "Ctrl+D"
@@ -885,6 +898,7 @@ class SleepyPanelTests(unittest.TestCase):
             ]
             self.assertIn("DeepL", card_buttons)
             self.assertIn("🔖", card_buttons)
+            self.assertIn("Regenerate", card_buttons)
             self.assertIn("Images 0 / 0", dubbing._image_labels[1].text())
             dubbing._editors[1].setPlainText("The river moved slowly.")
             self.assertTrue(dubbing._dirty[1])
@@ -952,6 +966,79 @@ class SleepyPanelTests(unittest.TestCase):
             dubbing.redub_selected()
             self.assertEqual(started[-1][0][0]["id"], 2)
             self.assertTrue(dubbing._redub_one_btn.isEnabled())
+        panel.deleteLater()
+        app.processEvents()
+
+    def test_regenerate_changes_only_that_paragraph_seed(self):
+        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+        import yaml
+        from PyQt6.QtWidgets import QApplication, QPushButton
+        from ui.pipeline_controller import PipelineController
+        from ui.sleepy_panel import SleepyPanel
+
+        app = QApplication.instance() or QApplication([])
+        panel = SleepyPanel(PipelineController())
+        dubbing = panel._dubbing
+        with tempfile.TemporaryDirectory() as folder:
+            os.makedirs(os.path.join(folder, "output"), exist_ok=True)
+            Path(os.path.join(folder, "output", "scenes.yaml")).write_text(
+                "scenes:\n"
+                "- {id: 1, text: Prima frase del paragrafo.}\n"
+                "- {id: 2, text: Seconda frase del paragrafo.}\n",
+                encoding="utf-8",
+            )
+            Path(os.path.join(folder, "output", "dubbing.yaml")).write_text(
+                "1: {dubbed: Prima frase del paragrafo., seed: 111}\n"
+                "2: {dubbed: Seconda frase del paragrafo., seed: 222}\n",
+                encoding="utf-8",
+            )
+            panel._project = folder
+            dubbing.load_from_scenes()
+            self.assertEqual(dubbing._seeds[1], 111)
+            self.assertEqual(dubbing._seeds[2], 222)
+            first = dubbing._editors[1].toPlainText().strip()
+            second = dubbing._editors[2].toPlainText().strip()
+            prepared = dubbing._scenes_for_voice([
+                {"id": 1, "text": first},
+                {"id": 2, "text": second},
+            ])
+            self.assertEqual([row["seed"] for row in prepared], [111, 222])
+            self.assertEqual(dubbing._italian_job_settings()["cfg"], float(dubbing._guidance.value()))
+            self.assertEqual(dubbing._italian_job_settings()["steps"], int(dubbing._steps.value()))
+            self.assertEqual(
+                dubbing._italian_job_settings()["max_words_per_chunk"],
+                dubbing._chunk_words,
+            )
+            started = []
+            dubbing._start_voice = lambda scenes, replace=False: started.append((scenes, replace))
+            dubbing._select_scene(1)
+            dubbing.redub_selected()
+            self.assertEqual(dubbing._seeds[1], 111)
+            self.assertEqual(started[-1][0][0]["id"], 1)
+            self.assertNotIn("seed", started[-1][0][0])
+            buttons = [
+                button for button in dubbing._cards[1].findChildren(QPushButton)
+                if button.text() == "Regenerate"
+            ]
+            self.assertEqual(len(buttons), 1)
+            buttons[0].click()
+            self.assertNotEqual(dubbing._seeds[1], 111)
+            self.assertEqual(dubbing._seeds[2], 222)
+            self.assertEqual(len(started), 2)
+            self.assertEqual(
+                started[-1],
+                ([{"id": 1, "text": first, "seed": dubbing._seeds[1]}], True),
+            )
+            self.assertTrue(dubbing.save(quiet=True))
+            saved = yaml.safe_load(
+                Path(os.path.join(folder, "output", "dubbing.yaml")).read_text(encoding="utf-8")
+            )
+            self.assertEqual(saved[1]["seed"], dubbing._seeds[1])
+            self.assertEqual(saved[2]["seed"], 222)
+            dubbing.load_from_scenes()
+            self.assertEqual(dubbing._seeds[1], saved[1]["seed"])
+            self.assertEqual(dubbing._seeds[2], 222)
+            app.processEvents()
         panel.deleteLater()
         app.processEvents()
 
@@ -1306,6 +1393,24 @@ class VoiceReferenceTests(unittest.TestCase):
             again = load_app_prefs(folder)
             self.assertEqual(again["reference_wav_en"], "F:/old.wav")
             self.assertEqual(again["reference_transcript_en"], "In the quiet hours before dawn.")
+
+    def test_voice_render_defaults_roundtrip(self):
+        with tempfile.TemporaryDirectory() as folder:
+            loaded = load_app_prefs(folder)
+            self.assertEqual(loaded["vox_cfg"], 2.0)
+            self.assertEqual(loaded["vox_steps"], 15)
+            self.assertEqual(loaded["vox_max_words"], 28)
+            self.assertEqual(loaded["vox_clause_pause_ms"], 60)
+            self.assertEqual(loaded["vox_sentence_pause_ms"], 280)
+            loaded["vox_cfg"] = 2.4
+            loaded["vox_steps"] = 20
+            save_app_prefs(folder, loaded)
+            again = load_app_prefs(folder)
+            self.assertEqual(again["vox_cfg"], 2.4)
+            self.assertEqual(again["vox_steps"], 20)
+            self.assertEqual(again["vox_max_words"], 28)
+            self.assertEqual(again["vox_clause_pause_ms"], 60)
+            self.assertEqual(again["vox_sentence_pause_ms"], 280)
 
 
 if __name__ == "__main__":
