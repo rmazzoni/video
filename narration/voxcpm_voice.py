@@ -44,6 +44,16 @@ CFG_VALUE = 2.0
 STEPS = 15
 SEED = 1234
 
+# One ffmpeg pass on the stitched paragraph: clear the mud, lift the
+# presence, and bring the paragraph to YouTube loudness. Off leaves the
+# raw recording.
+POLISH_FILTER = (
+    "highpass=f=80,"
+    "equalizer=f=4000:t=q:w=1.2:g=2.5,"
+    "treble=g=1.5:f=10000,"
+    "loudnorm=I=-16:TP=-1.5:LRA=9"
+)
+
 VOICE_PYTHON = Path(r"D:\voice\venv\Scripts\python.exe")
 VOX_SRC = Path(r"D:\voice\VoxCPM\src")
 VOICE_SCRIPTS = Path(r"D:\voice\scripts")
@@ -116,6 +126,7 @@ def text_token(
     max_words: Optional[int] = None,
     clause_pause_ms: Optional[int] = None,
     sentence_pause_ms: Optional[int] = None,
+    voice_polish: Optional[bool] = None,
 ) -> str:
     """Hash the text and the render settings that change the audio."""
     cfg_value = CFG_VALUE if cfg is None else float(cfg)
@@ -124,6 +135,7 @@ def text_token(
     word_limit = MAX_WORDS_PER_CHUNK if max_words is None else int(max_words)
     clause_pause = CLAUSE_PAUSE_MS if clause_pause_ms is None else int(clause_pause_ms)
     sentence_pause = SENTENCE_PAUSE_MS if sentence_pause_ms is None else int(sentence_pause_ms)
+    polished = True if voice_polish is None else bool(voice_polish)
     payload = "\n".join([
         VOICE_ID,
         str(MODEL_DIR),
@@ -136,6 +148,7 @@ def text_token(
         str(word_limit),
         str(clause_pause),
         str(sentence_pause),
+        "polish" if polished else "raw",
         f"{rate_factor(rate):.4f}",
         str(text or "").strip(),
     ])
@@ -263,9 +276,17 @@ def _ffmpeg(args: List[str], failure: str) -> None:
         raise RuntimeError(f"{failure}\n{tail}")
 
 
-def _wav_to_mp3(wav_path: str, mp3_path: str, rate: str) -> None:
+def mp3_ffmpeg_args(wav_path: str, mp3_path: str, polish: bool = False) -> List[str]:
+    command = ["ffmpeg", "-y", "-i", wav_path]
+    if polish:
+        command.extend(["-af", POLISH_FILTER])
+    command.extend(["-c:a", "libmp3lame", "-b:a", "192k", mp3_path])
+    return command
+
+
+def _wav_to_mp3(wav_path: str, mp3_path: str, rate: str, polish: bool = False) -> None:
     _ffmpeg(
-        ["ffmpeg", "-y", "-i", wav_path, "-c:a", "libmp3lame", "-b:a", "192k", mp3_path],
+        mp3_ffmpeg_args(wav_path, mp3_path, polish),
         "Could not convert the Italian voice to MP3:",
     )
     if not os.path.isfile(mp3_path) or os.path.getsize(mp3_path) == 0:
@@ -560,6 +581,7 @@ def synthesize_scenes(
     max_words_per_chunk: Optional[int] = None,
     clause_pause_ms: Optional[int] = None,
     sentence_pause_ms: Optional[int] = None,
+    voice_polish: Optional[bool] = None,
 ) -> Dict[int, float]:
     """Write scene_NNN.mp3 and timings.yaml. The clone stays loaded between paragraphs."""
     cfg_value = CFG_VALUE if cfg is None else float(cfg)
@@ -567,6 +589,7 @@ def synthesize_scenes(
     word_limit = MAX_WORDS_PER_CHUNK if max_words_per_chunk is None else int(max_words_per_chunk)
     clause_pause = CLAUSE_PAUSE_MS if clause_pause_ms is None else int(clause_pause_ms)
     sentence_pause = SENTENCE_PAUSE_MS if sentence_pause_ms is None else int(sentence_pause_ms)
+    polish = True if voice_polish is None else bool(voice_polish)
     gpu = _VOICE.prepare()
     if voice_run is not None and voice_run.cancelled():
         raise VoiceCancelled("Voice cancelled.")
@@ -611,6 +634,7 @@ def synthesize_scenes(
             max_words=word_limit,
             clause_pause_ms=clause_pause,
             sentence_pause_ms=sentence_pause,
+            voice_polish=polish,
         )
         tokens[scene_id] = token
         mp3_path = os.path.join(output_dir, f"scene_{scene_id:03d}.mp3")
@@ -682,6 +706,7 @@ def synthesize_scenes(
         rate,
         on_progress=_report,
         voice_run=voice_run,
+        polish=polish,
     )
     return timings
 
@@ -698,6 +723,7 @@ def _speak_job(
     rate: str,
     on_progress: Callable[[str], None],
     voice_run: Optional[VoiceRun],
+    polish: bool = False,
 ) -> None:
     def _on_line(text: str) -> None:
         if text.startswith("SPEAK "):
@@ -718,7 +744,7 @@ def _speak_job(
             return
         _commit_scene(
             scene_id, wav_for, tokens, output_dir, timings, timings_path,
-            manifest, manifest_path, rate,
+            manifest, manifest_path, rate, polish,
         )
         on_progress(f"Spoke scene {scene_id} ({index}/{total})")
 
@@ -735,12 +761,13 @@ def _commit_scene(
     manifest: dict,
     manifest_path: str,
     rate: str,
+    polish: bool = False,
 ) -> None:
     wav_path = wav_for[scene_id]
     mp3_path = os.path.join(output_dir, f"scene_{scene_id:03d}.mp3")
     if not os.path.isfile(wav_path) or os.path.getsize(wav_path) == 0:
         raise RuntimeError(f"Scene {scene_id} produced no audio.")
-    _wav_to_mp3(wav_path, mp3_path, rate)
+    _wav_to_mp3(wav_path, mp3_path, rate, polish)
     try:
         os.remove(wav_path)
     except OSError:

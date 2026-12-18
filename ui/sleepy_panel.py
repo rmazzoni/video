@@ -611,8 +611,39 @@ class SleepyPanel(QWidget):
         self._vox_steps.blockSignals(False)
         self._vox_steps.valueChanged.connect(self._on_vox_render_changed)
         render.addWidget(self._vox_steps)
+        render.addWidget(QLabel("Paragraph pause:"))
+        self._vox_pause = QSpinBox()
+        self._vox_pause.setRange(0, 2000)
+        self._vox_pause.setSingleStep(50)
+        self._vox_pause.setSuffix(" ms")
+        self._vox_pause.setFixedHeight(28)
+        self._vox_pause.setToolTip(
+            "Silence between paragraphs during Play and final export. "
+            "A single paragraph preview stays as recorded."
+        )
+        self._vox_pause.blockSignals(True)
+        self._vox_pause.setValue(min(2000, max(0, _pref_int("paragraph_pause_ms", 550))))
+        self._vox_pause.blockSignals(False)
+        self._vox_pause.valueChanged.connect(self._on_vox_render_changed)
+        render.addWidget(self._vox_pause)
         render.addStretch(1)
         layout.addLayout(render)
+
+        def _pref_bool(key: str, default: bool) -> bool:
+            value = prefs.get(key, default)
+            if isinstance(value, str):
+                return value.strip().lower() not in {"0", "false", "no", "off"}
+            return bool(value)
+
+        self._vox_polish = QCheckBox("Voice polish (EQ + loudness)")
+        self._vox_polish.setToolTip(
+            "High-pass at 80 Hz, a light presence lift, and -16 LUFS on each Italian paragraph."
+        )
+        self._vox_polish.blockSignals(True)
+        self._vox_polish.setChecked(_pref_bool("voice_polish", True))
+        self._vox_polish.blockSignals(False)
+        self._vox_polish.toggled.connect(self._on_vox_render_changed)
+        layout.addWidget(self._vox_polish)
 
         self._qwen_box = QWidget()
         qwen_layout = QVBoxLayout(self._qwen_box)
@@ -1222,6 +1253,7 @@ class SleepyPanel(QWidget):
             replace=replace,
             scene_id=scene_id,
             beat=beat,
+            paragraph_pause_ms=int(self._vox_pause.value()),
         )
 
     def _on_inner_tab(self, index: int) -> None:
@@ -1712,6 +1744,7 @@ class SleepyPanel(QWidget):
                 "rate": "+0%",
                 "replace_existing": self._replace_voice.isChecked(),
             }
+            job.update(self._dubbing._italian_job_settings())
             spoken = "Italian with the VoxCPM2 clone"
         else:
             job = {

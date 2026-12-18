@@ -53,9 +53,11 @@ DEFAULT_APP_PREFS = {
     "checkpoint": "",
     "vox_cfg": 2.0,
     "vox_steps": 15,
-    "vox_max_words": 28,
+    "vox_max_words": 34,
     "vox_clause_pause_ms": 60,
     "vox_sentence_pause_ms": 280,
+    "paragraph_pause_ms": 550,
+    "voice_polish": True,
 }
 
 _REFERENCE_FIELDS = {
@@ -1137,6 +1139,7 @@ def sleepy_pipeline_config(
     replace: bool = False,
     scene_id: int = 0,
     beat: int = 0,
+    paragraph_pause_ms: int = 550,
 ) -> dict:
     """extra_config for a Sleepy run. This is not saved into Main settings.
 
@@ -1169,6 +1172,7 @@ def sleepy_pipeline_config(
         "lightbox_model_key": "hidream" if scene_id else "",
         "force_lightbox_update": bool(replace),
         "fps": 24,
+        "paragraph_pause_ms": max(0, min(2000, int(paragraph_pause_ms))),
     }
 
 

@@ -24,8 +24,8 @@ def _words(text: str) -> int:
 
 
 class SplitterTests(unittest.TestCase):
-    def test_defaults_are_twenty_eight_words_and_a_short_clause_pause(self):
-        self.assertEqual(MAX_WORDS_PER_CHUNK, 28)
+    def test_defaults_are_thirty_four_words_and_a_short_clause_pause(self):
+        self.assertEqual(MAX_WORDS_PER_CHUNK, 34)
         self.assertEqual(CLAUSE_PAUSE_MS, 60)
         self.assertEqual(SENTENCE_PAUSE_MS, 280)
 
@@ -76,39 +76,43 @@ class SplitterTests(unittest.TestCase):
         self.assertGreaterEqual(len(pieces), 2)
         self.assertEqual(kinds[-1], "end")
         self.assertIn("clause", kinds)
-        self.assertTrue(any(text.rstrip().endswith(":") for text, _kind in pieces))
-        self.assertTrue(any(text.rstrip().endswith(",") for text, kind in pieces if kind == "clause"))
-        for text, _kind in pieces:
+        for text, kind in pieces:
+            if kind == "clause":
+                self.assertNotIn(text[-1], ",:—–")
             count = _words(text)
             self.assertGreaterEqual(count, 5, text)
             self.assertLessEqual(count, MAX_WORDS_PER_CHUNK, text)
-        self.assertEqual(" ".join(text for text, _kind in pieces), sentence)
+        self.assertEqual(
+            [word.strip(",:—–") for text, _kind in pieces for word in text.split()],
+            [word.strip(",:—–") for word in sentence.split()],
+        )
 
     def test_a_comma_before_a_conjunction_wins_when_both_are_central(self):
         sentence = (
-            " ".join(["alfa"] * 10)
+            " ".join(["alfa"] * 14)
             + ", "
-            + " ".join(["beta"] * 10)
+            + " ".join(["beta"] * 14)
             + ", e "
-            + " ".join(["gamma"] * 10)
+            + " ".join(["gamma"] * 14)
             + "."
         )
         pieces = split_paragraph(sentence)
         self.assertEqual(pieces[0][1], "clause")
-        self.assertTrue(pieces[0][0].endswith("beta,"))
+        self.assertTrue(pieces[0][0].endswith("beta"))
+        self.assertFalse(pieces[0][0].endswith(","))
         self.assertTrue(pieces[1][0].startswith("e "))
         self.assertTrue(all(_words(text) >= 5 for text, _kind in pieces))
 
     def test_a_bare_conjunction_splits_when_there_is_no_comma(self):
-        sentence = " ".join(["alfa"] * 15) + " ma " + " ".join(["beta"] * 15) + "."
+        sentence = " ".join(["alfa"] * 18) + " ma " + " ".join(["beta"] * 18) + "."
         pieces = split_paragraph(sentence)
         self.assertEqual(len(pieces), 2)
-        self.assertEqual(pieces[0], (" ".join(["alfa"] * 15), "clause"))
-        self.assertEqual(pieces[1][0], "ma " + " ".join(["beta"] * 15) + ".")
+        self.assertEqual(pieces[0], (" ".join(["alfa"] * 18), "clause"))
+        self.assertEqual(pieces[1][0], "ma " + " ".join(["beta"] * 18) + ".")
         self.assertEqual(pieces[1][1], "end")
 
     def test_a_long_span_without_punctuation_splits_on_a_word(self):
-        sentence = " ".join(["parola"] * 34) + "."
+        sentence = " ".join(["parola"] * 36) + "."
         pieces = split_paragraph(sentence)
         self.assertEqual(len(pieces), 2)
         self.assertEqual(pieces[0][1], "clause")
@@ -117,13 +121,22 @@ class SplitterTests(unittest.TestCase):
         self.assertGreaterEqual(_words(pieces[1][0]), 5)
         self.assertLess(_words(pieces[0][0]), 30)
 
-    def test_twenty_nine_words_without_punctuation_stay_together(self):
-        sentence = " ".join(["parola"] * 29) + "."
-        self.assertGreater(_words(sentence), MAX_WORDS_PER_CHUNK)
+    def test_thirty_four_words_without_punctuation_stay_together(self):
+        sentence = " ".join(["parola"] * 34) + "."
+        self.assertEqual(_words(sentence), MAX_WORDS_PER_CHUNK)
         self.assertEqual(split_paragraph(sentence), [(sentence, "end")])
 
+    def test_a_clause_split_drops_a_dangling_comma(self):
+        sentence = " ".join(["alfa"] * 18) + ", " + " ".join(["beta"] * 18) + "."
+        pieces = split_paragraph(sentence)
+        self.assertGreater(len(pieces), 1)
+        self.assertEqual(pieces[0][1], "clause")
+        self.assertFalse(pieces[0][0].endswith(","))
+        self.assertNotIn(pieces[0][0][-1], ",:—–")
+        self.assertTrue(pieces[-1][0].endswith("."))
+
     def test_an_early_comma_does_not_leave_an_orphan(self):
-        sentence = "Uno, " + " ".join(["parola"] * 32) + "."
+        sentence = "Uno, " + " ".join(["parola"] * 40) + "."
         pieces = split_paragraph(sentence)
         self.assertGreater(len(pieces), 1)
         self.assertTrue(all(_words(text) >= 5 for text, _kind in pieces))

@@ -10,7 +10,7 @@ from __future__ import annotations
 import re
 from typing import List, Sequence, Tuple
 
-MAX_WORDS_PER_CHUNK = 28
+MAX_WORDS_PER_CHUNK = 34
 CLAUSE_PAUSE_MS = 60
 SENTENCE_PAUSE_MS = 280
 TAIL_MS = 30
@@ -193,6 +193,9 @@ def _split_clauses(text: str, max_words: int) -> List[str]:
         return [cleaned]
     left = cleaned[:cut].strip()
     right = cleaned[cut:].strip()
+    # The cut keeps the comma or dash on the left. The model reads that
+    # dangling mark as "punto", so an internal piece does not carry it.
+    left = left.rstrip(",:—– ")
     if not left or not right:
         return [cleaned]
     if len(left.split()) >= len(cleaned.split()) or len(right.split()) >= len(cleaned.split()):

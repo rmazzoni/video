@@ -1054,6 +1054,10 @@ class PipelineWorker(QObject):
                         with open(timings_path, "w", encoding="utf-8") as fh:
                             yaml.safe_dump(scene_timings, fh, sort_keys=True)
                         self.log.emit(f"Measured and saved timings for {len(scene_timings)} scene(s).")
+                pause_ms = int(self.config.get("paragraph_pause_ms") or 0)
+                if pause_ms > 0 and len(scene_timings) > 1:
+                    from narration.paragraph_join import timings_with_paragraph_gaps
+                    return timings_with_paragraph_gaps(scene_timings, pause_ms)
                 return scene_timings
 
             # â”€â”€ Helper: generate clips from an image dir into a clip dir â”€â”€â”€â”€â”€â”€
@@ -1315,22 +1319,29 @@ class PipelineWorker(QObject):
                 if tts_files:
                     # Use ffmpeg concat demuxer directly to avoid MoviePy's
                     # frame-iterator over-read bug on long audio files.
+                    # A paragraph pause re-encodes instead, so the gap is real
+                    # silence and the picture hold from the timings still matches.
                     import subprocess, tempfile
                     audio_name = layout.combined_audio_name(normalize_audio)
                     combined_path = os.path.join(os.path.dirname(audio_out), audio_name)
-                    with tempfile.NamedTemporaryFile(mode="w", suffix=".txt",
-                                                    delete=False, encoding="utf-8") as flist:
-                        for p in tts_files:
-                            flist.write(f"file '{p.replace(chr(39), chr(39)+chr(92)+chr(39)+chr(39))}'\n")
-                        flist_path = flist.name
-                    try:
-                        subprocess.run(
-                            ["ffmpeg", "-y", "-f", "concat", "-safe", "0",
-                             "-i", flist_path, "-c", "copy", combined_path],
-                            check=True, capture_output=True,
-                        )
-                    finally:
-                        os.unlink(flist_path)
+                    pause_ms = int(self.config.get("paragraph_pause_ms") or 0)
+                    if pause_ms > 0 and len(tts_files) > 1:
+                        from narration.paragraph_join import write_gapped_mp3
+                        write_gapped_mp3(tts_files, combined_path, pause_ms)
+                    else:
+                        with tempfile.NamedTemporaryFile(mode="w", suffix=".txt",
+                                                        delete=False, encoding="utf-8") as flist:
+                            for p in tts_files:
+                                flist.write(f"file '{p.replace(chr(39), chr(39)+chr(92)+chr(39)+chr(39))}'\n")
+                            flist_path = flist.name
+                        try:
+                            subprocess.run(
+                                ["ffmpeg", "-y", "-f", "concat", "-safe", "0",
+                                 "-i", flist_path, "-c", "copy", combined_path],
+                                check=True, capture_output=True,
+                            )
+                        finally:
+                            os.unlink(flist_path)
                     audio_src = combined_path
                 elif os.path.exists(input_audio):
                     if normalize_audio:

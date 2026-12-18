@@ -537,6 +537,9 @@ class SleepyDubbingTab(QWidget):
         self._loaded_for = ""
         self._synthesis_busy = False
         self._redub_armed = False
+        self._pause_timer = QTimer(self)
+        self._pause_timer.setSingleShot(True)
+        self._pause_timer.timeout.connect(self._advance_playback)
         self._gpu_held = False
         self._play_sid = None
         self._warm_thread: threading.Thread | None = None
@@ -613,7 +616,7 @@ class SleepyDubbingTab(QWidget):
             except (TypeError, ValueError):
                 return int(default)
 
-        self._chunk_words = _pref_int("vox_max_words", 28)
+        self._chunk_words = _pref_int("vox_max_words", 34)
         self._clause_pause_ms = _pref_int("vox_clause_pause_ms", 60)
         self._sentence_pause_ms = _pref_int("vox_sentence_pause_ms", 280)
 
@@ -861,6 +864,12 @@ class SleepyDubbingTab(QWidget):
             guidance.setEnabled(not busy)
         if steps is not None:
             steps.setEnabled(not busy)
+        pause = getattr(self.host, "_vox_pause", None)
+        polish = getattr(self.host, "_vox_polish", None)
+        if pause is not None:
+            pause.setEnabled(not busy)
+        if polish is not None:
+            polish.setEnabled(not busy)
         for button in self._regen_buttons.values():
             button.setEnabled(not busy)
         if not busy:
@@ -2138,12 +2147,27 @@ class SleepyDubbingTab(QWidget):
                 step_count = int(stored.get("vox_steps", 15))
             except (TypeError, ValueError):
                 step_count = 15
+        pause = getattr(self.host, "_vox_pause", None)
+        if pause is not None:
+            pause_ms = int(pause.value())
+        else:
+            try:
+                pause_ms = int(stored.get("paragraph_pause_ms", 550))
+            except (TypeError, ValueError):
+                pause_ms = 550
+        polish = getattr(self.host, "_vox_polish", None)
+        if polish is not None:
+            voice_polish = bool(polish.isChecked())
+        else:
+            voice_polish = bool(stored.get("voice_polish", True))
         return {
             "vox_cfg": cfg,
             "vox_steps": step_count,
             "vox_max_words": int(self._chunk_words),
             "vox_clause_pause_ms": int(self._clause_pause_ms),
             "vox_sentence_pause_ms": int(self._sentence_pause_ms),
+            "paragraph_pause_ms": max(0, min(2000, pause_ms)),
+            "voice_polish": voice_polish,
         }
 
     def _italian_job_settings(self) -> dict:
@@ -2154,7 +2178,11 @@ class SleepyDubbingTab(QWidget):
             "max_words_per_chunk": prefs["vox_max_words"],
             "clause_pause_ms": prefs["vox_clause_pause_ms"],
             "sentence_pause_ms": prefs["vox_sentence_pause_ms"],
+            "voice_polish": bool(prefs["voice_polish"]),
         }
+
+    def _paragraph_pause_ms(self) -> int:
+        return int(self.render_prefs()["paragraph_pause_ms"])
 
     def _clear_redub_arm(self) -> None:
         self._redub_armed = False
@@ -2835,6 +2863,7 @@ class SleepyDubbingTab(QWidget):
 
     def _release_player(self) -> None:
         """Drop the open scene file so the next dub can replace it."""
+        self._pause_timer.stop()
         player = self._full_player
         if player is None:
             return
@@ -2846,10 +2875,21 @@ class SleepyDubbingTab(QWidget):
         player.setSource(QUrl())
 
     def _on_playback_state(self, state) -> None:
-        if state == QMediaPlayer.PlaybackState.StoppedState:
-            self._advance_playback()
+        if state != QMediaPlayer.PlaybackState.StoppedState:
+            return
+        from narration.paragraph_join import pause_before_next_ms
+        wait = pause_before_next_ms(
+            getattr(self, "_play_index", 0),
+            len(getattr(self, "_play_queue", [])),
+            self._paragraph_pause_ms(),
+        )
+        if wait > 0:
+            self._pause_timer.start(wait)
+            return
+        self._advance_playback()
 
     def stop_playback(self) -> None:
+        self._pause_timer.stop()
         if self._full_player is not None:
             try:
                 self._full_player.playbackStateChanged.disconnect(self._on_playback_state)

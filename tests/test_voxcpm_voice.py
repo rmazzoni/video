@@ -12,16 +12,23 @@ from unittest.mock import patch
 
 import narration.voxcpm_voice as voice
 import narration.voxcpm_voice_worker as worker
+from narration.paragraph_join import (
+    gapped_ffmpeg_command,
+    pause_before_next_ms,
+    timings_with_paragraph_gaps,
+)
 from narration.voxcpm_voice import (
     CFG_VALUE,
     LORA_DIR,
     MODEL_DIR,
+    POLISH_FILTER,
     REF_TEXT,
     REF_WAV,
     SEED,
     STEPS,
     VOICE_ID,
     VOICE_PYTHON,
+    mp3_ffmpeg_args,
     rate_factor,
     select_inference_gpu,
     shutdown_italian_voice,
@@ -100,6 +107,10 @@ class ItalianVoiceContractTests(unittest.TestCase):
         self.assertEqual(
             text_token("Ciao.", "+0%"),
             text_token("Ciao.", "+0%", cfg=CFG_VALUE, steps=STEPS, seed=SEED),
+        )
+        self.assertNotEqual(
+            text_token("Ciao.", "+0%", voice_polish=True),
+            text_token("Ciao.", "+0%", voice_polish=False),
         )
 
     def test_short_sentences_split_before_the_model(self):
@@ -239,6 +250,7 @@ class ItalianVoiceContractTests(unittest.TestCase):
                         timings,
                         rate="+0%",
                         replace_existing=True,
+                        voice_polish=False,
                     )
                     self.assertEqual(len(launched), 1)
                     process = launched[0]
@@ -251,7 +263,7 @@ class ItalianVoiceContractTests(unittest.TestCase):
                     self.assertEqual(process.job["cfg"], 2.0)
                     self.assertEqual(process.job["steps"], 15)
                     self.assertEqual(process.job["seed"], 1234)
-                    self.assertEqual(process.job["max_words_per_chunk"], 28)
+                    self.assertEqual(process.job["max_words_per_chunk"], 34)
                     self.assertEqual(process.job["clause_pause_ms"], 60)
                     self.assertEqual(process.job["sentence_pause_ms"], 280)
                     self.assertNotIn("seed", process.job["scenes"][0])
@@ -273,6 +285,7 @@ class ItalianVoiceContractTests(unittest.TestCase):
                         timings,
                         rate="+0%",
                         replace_existing=True,
+                        voice_polish=False,
                     )
                     self.assertEqual(len(launched), 1)
                     self.assertEqual(len(process.speaks), 2)
@@ -285,6 +298,7 @@ class ItalianVoiceContractTests(unittest.TestCase):
                         timings,
                         rate="+0%",
                         replace_existing=True,
+                        voice_polish=False,
                         cfg=2.4,
                         steps=18,
                         max_words_per_chunk=28,
@@ -300,6 +314,36 @@ class ItalianVoiceContractTests(unittest.TestCase):
                     )
         finally:
             shutdown_italian_voice()
+
+
+class PolishAndPauseTests(unittest.TestCase):
+    def test_polish_filter_is_the_broadcast_chain(self):
+        self.assertIn("highpass=f=80", POLISH_FILTER)
+        self.assertIn("equalizer=f=4000:t=q:w=1.2:g=2.5", POLISH_FILTER)
+        self.assertIn("treble=g=1.5:f=10000", POLISH_FILTER)
+        self.assertIn("loudnorm=I=-16:TP=-1.5:LRA=9", POLISH_FILTER)
+        polished = mp3_ffmpeg_args("in.wav", "out.mp3", polish=True)
+        raw = mp3_ffmpeg_args("in.wav", "out.mp3", polish=False)
+        self.assertIn(POLISH_FILTER, polished)
+        self.assertNotIn("loudnorm", raw)
+        self.assertNotIn("-af", raw)
+
+    def test_paragraph_gap_is_between_scenes_and_not_after_the_last(self):
+        # The player has already advanced the index past the paragraph that just finished.
+        self.assertEqual(pause_before_next_ms(1, 1, 550), 0)
+        self.assertEqual(pause_before_next_ms(1, 2, 550), 550)
+        self.assertEqual(pause_before_next_ms(2, 2, 550), 0)
+        self.assertEqual(pause_before_next_ms(1, 3, 0), 0)
+        timings = timings_with_paragraph_gaps({1: 4.0, 2: 5.0, 3: 6.0}, 550)
+        self.assertEqual(timings[1], 4.55)
+        self.assertEqual(timings[2], 5.55)
+        self.assertEqual(timings[3], 6.0)
+        self.assertEqual(timings_with_paragraph_gaps({1: 4.0}, 550), {1: 4.0})
+        command = gapped_ffmpeg_command(["a.mp3", "b.mp3", "c.mp3"], "out.mp3", 550)
+        graph = command[command.index("-filter_complex") + 1]
+        self.assertEqual(graph.count("apad=pad_dur=0.550"), 2)
+        self.assertIn("[2:a]anull", graph)
+        self.assertNotIn("[2:a]apad", graph)
 
 
 if __name__ == "__main__":

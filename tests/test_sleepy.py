@@ -99,6 +99,11 @@ class SeedContractTests(unittest.TestCase):
         self.assertEqual((config["image_width"], config["image_height"]), (1344, 768))
         self.assertEqual(config["lightbox_model_key"], "")
         self.assertEqual(config["ken_burns_motion"], "sleepy")
+        self.assertEqual(config["paragraph_pause_ms"], 550)
+        self.assertEqual(
+            sleepy_pipeline_config(1, "rome_softly_ch01", paragraph_pause_ms=800)["paragraph_pause_ms"],
+            800,
+        )
         self.assertNotIn("schnell", config["enabled_image_models"])
 
 
@@ -865,6 +870,13 @@ class SleepyPanelTests(unittest.TestCase):
         self.assertEqual(panel._vox_steps.maximum(), 30)
         self.assertEqual(panel._vox_steps.singleStep(), 1)
         self.assertEqual(panel._vox_steps.value(), int(panel._prefs["vox_steps"]))
+        self.assertIn("Paragraph pause:", voice_labels)
+        self.assertEqual(panel._vox_pause.minimum(), 0)
+        self.assertEqual(panel._vox_pause.maximum(), 2000)
+        self.assertEqual(panel._vox_pause.singleStep(), 50)
+        self.assertEqual(panel._vox_pause.value(), int(panel._prefs["paragraph_pause_ms"]))
+        self.assertEqual(panel._vox_polish.text(), "Voice polish (EQ + loudness)")
+        self.assertEqual(panel._vox_polish.isChecked(), bool(panel._prefs["voice_polish"]))
         self.assertEqual(dubbing._chunk_words, int(panel._prefs["vox_max_words"]))
         self.assertEqual(dubbing._clause_pause_ms, int(panel._prefs["vox_clause_pause_ms"]))
         self.assertEqual(dubbing._sentence_pause_ms, int(panel._prefs["vox_sentence_pause_ms"]))
@@ -1406,18 +1418,22 @@ class VoiceReferenceTests(unittest.TestCase):
             loaded = load_app_prefs(folder)
             self.assertEqual(loaded["vox_cfg"], 2.0)
             self.assertEqual(loaded["vox_steps"], 15)
-            self.assertEqual(loaded["vox_max_words"], 28)
+            self.assertEqual(loaded["vox_max_words"], 34)
             self.assertEqual(loaded["vox_clause_pause_ms"], 60)
             self.assertEqual(loaded["vox_sentence_pause_ms"], 280)
+            self.assertEqual(loaded["paragraph_pause_ms"], 550)
+            self.assertIs(loaded["voice_polish"], True)
             loaded["vox_cfg"] = 2.4
             loaded["vox_steps"] = 20
             save_app_prefs(folder, loaded)
             again = load_app_prefs(folder)
             self.assertEqual(again["vox_cfg"], 2.4)
             self.assertEqual(again["vox_steps"], 20)
-            self.assertEqual(again["vox_max_words"], 28)
+            self.assertEqual(again["vox_max_words"], 34)
             self.assertEqual(again["vox_clause_pause_ms"], 60)
             self.assertEqual(again["vox_sentence_pause_ms"], 280)
+            self.assertEqual(again["paragraph_pause_ms"], 550)
+            self.assertIs(again["voice_polish"], True)
 
 
 if __name__ == "__main__":
