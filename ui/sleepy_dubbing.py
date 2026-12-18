@@ -63,7 +63,7 @@ _BTN_COLORS = {
 }
 _BTN_SS = (
     "QPushButton {{ background-color:{bg}; color:white; font-weight:bold; "
-    "font-size:13px; border-radius:5px; padding:4px 14px; border:none; }}"
+    "font-size:15px; border-radius:5px; padding:4px 14px; border:none; }}"
     "QPushButton:hover {{ background-color:{hv}; }}"
     "QPushButton:pressed {{ background-color:{hv}; }}"
     "QPushButton:disabled {{ background-color:#555; color:#999; }}"
@@ -331,7 +331,7 @@ class SleepyDubbingTab(QWidget):
         root.setSpacing(4)
         bar = QHBoxLayout()
         self._status = QLabel("Paste or upload the narration. Each paragraph becomes one scene.")
-        self._status.setStyleSheet("color:#8E8B90; font-size:11px;")
+        self._status.setStyleSheet("color:#8E8B90; font-size:13px;")
         bar.addWidget(self._status, 1)
 
         paste = QPushButton("Paste narration")
@@ -409,7 +409,7 @@ class SleepyDubbingTab(QWidget):
         self._duration = QLabel("00:00")
         self._duration.setToolTip("Overall length of dubbed scenes")
         self._duration.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
-        self._duration.setStyleSheet("color:#E6E1E5; font-size:12px; font-weight:bold;")
+        self._duration.setStyleSheet("color:#E6E1E5; font-size:14px; font-weight:bold;")
 
         self._toolbar = [
             paste, upload, load, self._save_btn, self._all_btn, self._redub_btn,
@@ -468,7 +468,7 @@ class SleepyDubbingTab(QWidget):
         close_find.setStyleSheet("QPushButton { color: #E6E1E5; font-weight: bold; }")
         close_find.clicked.connect(self._close_find)
         self._find_status = QLabel("")
-        self._find_status.setStyleSheet("color:#8E8B90; font-size:11px;")
+        self._find_status.setStyleSheet("color:#8E8B90; font-size:13px;")
         find_row.addWidget(QLabel("Find:"))
         find_row.addWidget(self._find_input, 2)
         find_row.addWidget(QLabel("Replace:"))
@@ -686,38 +686,38 @@ class SleepyDubbingTab(QWidget):
 
         header = QHBoxLayout()
         title = QLabel(f"Scene {scene_id}")
-        title.setStyleSheet("color:#96BDE2; font-weight:bold; font-size:11px; background:transparent; border:none;")
+        title.setStyleSheet("color:#96BDE2; font-weight:bold; font-size:13px; background:transparent; border:none;")
         chars = QLabel(f"{len(dubbed)} chars")
-        chars.setStyleSheet("color:#8E8B90; font-size:10px; background:transparent; border:none;")
+        chars.setStyleSheet("color:#8E8B90; font-size:12px; background:transparent; border:none;")
         chars.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
         speed = QLabel(speed_badge_text(self._rates.get(scene_id), os.path.isfile(self._audio_path(scene_id))))
         speed.setToolTip("Speech speed used to dub this scene")
         speed.setStyleSheet(
-            "color:#C9A6E6; font-size:10px; font-weight:bold; background:#2A2438; "
+            "color:#C9A6E6; font-size:12px; font-weight:bold; background:#2A2438; "
             "border:1px solid #46365A; border-radius:8px; padding:1px 6px;"
         )
         duration = QLabel(self._duration_text(scene_id))
         duration.setToolTip("Length of this scene's dubbed audio")
         duration.setStyleSheet(
-            "color:#9FD6B8; font-size:10px; font-weight:bold; background:#1E3A2C; "
+            "color:#9FD6B8; font-size:12px; font-weight:bold; background:#1E3A2C; "
             "border:1px solid #2F5B41; border-radius:8px; padding:1px 6px;"
         )
         images = QLabel()
         images.setStyleSheet(
-            "color:#F3C98B; font-size:12px; font-weight:bold; background:#3A2D1E; "
+            "color:#F3C98B; font-size:14px; font-weight:bold; background:#3A2D1E; "
             "border:1px solid #6B5130; border-radius:8px; padding:1px 6px;"
         )
         size_slider = QSlider(Qt.Orientation.Horizontal)
         size_slider.setRange(8, 36)
-        size_slider.setValue(15)
+        size_slider.setValue(17)
         size_slider.setFixedWidth(90)
         size_slider.setToolTip("Adjust translated text size for this scene")
         size_title = QLabel("Text size:")
         size_title.setCursor(Qt.CursorShape.PointingHandCursor)
-        size_title.setToolTip("Click to reset text size to 15px")
-        size_label = QLabel("15px")
-        size_label.setFixedWidth(28)
-        size_label.setStyleSheet("color:#8E8B90; font-size:10px; background:transparent; border:none;")
+        size_title.setToolTip("Click to reset text size to 17px")
+        size_label = QLabel("17px")
+        size_label.setFixedWidth(44)
+        size_label.setStyleSheet("color:#8E8B90; font-size:12px; background:transparent; border:none;")
         preview = QPushButton("▶")
         preview.setFixedSize(28, 28)
         preview.setToolTip("Synthesise and play this segment")
@@ -782,7 +782,7 @@ class SleepyDubbingTab(QWidget):
         _apply_size(size_slider.value())
         size_slider.valueChanged.connect(_apply_size)
         size_title.mousePressEvent = (
-            lambda event, slider=size_slider: slider.setValue(15)
+            lambda event, slider=size_slider: slider.setValue(17)
             if event.button() == Qt.MouseButton.LeftButton else None
         )
         editor.document().documentLayout().documentSizeChanged.connect(
@@ -871,7 +871,7 @@ class SleepyDubbingTab(QWidget):
         background, foreground = colors
         button.setStyleSheet(
             f"QPushButton {{ background:{background}; color:{foreground}; border:1px solid {border}; "
-            "border-radius:3px; font-size:14px; "
+            "border-radius:3px; font-size:16px; "
             "min-width:28px; max-width:28px; min-height:28px; max-height:28px; padding:0; }}"
             "QPushButton:hover { background:#2A282F; }"
         )
@@ -1391,7 +1391,7 @@ class SleepyDubbingTab(QWidget):
             else:
                 background, border, color = "#3A1E1E", "#6B3030", "#F3908B"
             label.setStyleSheet(
-                f"color:{color}; font-size:12px; font-weight:bold; background:{background}; "
+                f"color:{color}; font-size:14px; font-weight:bold; background:{background}; "
                 f"border:1px solid {border}; border-radius:8px; padding:1px 6px;"
             )
             if audio <= 0:
@@ -1531,12 +1531,12 @@ class SleepyDubbingTab(QWidget):
     def _update_spell_style(self) -> None:
         active = (
             "QPushButton { background:#2A5298; color:#FFFFFF; border:1px solid #4A72B8; "
-            "border-radius:3px; font-size:12px; padding:0 6px; }"
+            "border-radius:3px; font-size:14px; padding:0 6px; }"
             "QPushButton:hover { background:#3A63A8; }"
         )
         inactive = (
             "QPushButton { background:#2A2830; color:#8E8B90; border:1px solid #3A3840; "
-            "border-radius:3px; font-size:12px; padding:0 6px; }"
+            "border-radius:3px; font-size:14px; padding:0 6px; }"
             "QPushButton:hover { background:#3A3640; }"
         )
         for key, button in self._spell_buttons.items():
@@ -1599,13 +1599,13 @@ class SleepyDubbingTab(QWidget):
         if active:
             button.setStyleSheet(
                 "QPushButton { background:#4A3800; color:#FFD600; border:1px solid #FFD600; "
-                "border-radius:3px; font-size:14px; min-width:28px; min-height:28px; padding:0; }"
+                "border-radius:3px; font-size:16px; min-width:28px; min-height:28px; padding:0; }"
                 "QPushButton:hover { background:#5A4A00; }"
             )
         else:
             button.setStyleSheet(
                 "QPushButton { background:#2A2830; color:#8E8B90; border:1px solid #36343B; "
-                "border-radius:3px; font-size:14px; min-width:28px; min-height:28px; padding:0; }"
+                "border-radius:3px; font-size:16px; min-width:28px; min-height:28px; padding:0; }"
                 "QPushButton:hover { background:#36343B; }"
             )
 

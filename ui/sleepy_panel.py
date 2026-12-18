@@ -369,7 +369,7 @@ class SleepyPanel(QWidget):
 
     def _heading(self, text: str) -> QLabel:
         label = QLabel(text)
-        label.setStyleSheet("color:#D7B58A; font-weight:bold; font-size:13px;")
+        label.setStyleSheet("color:#D7B58A; font-weight:bold; font-size:15px;")
         return label
 
     def _build_episode_tab(self) -> QWidget:
@@ -1267,7 +1267,7 @@ class SleepyPanel(QWidget):
         number.setFixedWidth(72)
         number.setAlignment(Qt.AlignmentFlag.AlignCenter)
         number.setStyleSheet(
-            "color:#D7B58A; font-size:28px; font-weight:bold; "
+            "color:#D7B58A; font-size:30px; font-weight:bold; "
             "background:transparent; border:none;"
         )
         outer.addWidget(number, 0, Qt.AlignmentFlag.AlignTop)
@@ -1318,7 +1318,7 @@ class SleepyPanel(QWidget):
         beat = int(image.get("beat") or 0)
         label = QLabel(f"Still {beat}" if beat else "")
         label.setStyleSheet(
-            "color:#8E8B90; font-size:11px; background:transparent; border:none;"
+            "color:#8E8B90; font-size:13px; background:transparent; border:none;"
         )
         layout.addWidget(label)
         return cell
@@ -1396,7 +1396,7 @@ class SleepyPanel(QWidget):
         tweak = QPushButton("Tweak Prompt")
         info = QLabel()
         info.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        info.setStyleSheet("color:#8E8B90; font-size:11px;")
+        info.setStyleSheet("color:#8E8B90; font-size:13px;")
         nxt = QPushButton("Next  ▶")
         close = QPushButton("Close")
         for button in (previous, tweak, nxt, close):

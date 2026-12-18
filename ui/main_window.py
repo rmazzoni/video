@@ -56,6 +56,7 @@ from ui.comfy_controller import ComfyController
 from ui.widgets.workflow_selector import WorkflowSelector
 from ui.widgets.node_editor_stub import NodeEditorStub
 from ui.widgets.pipeline_status import PipelineStatus
+from utilis.app_version import format_window_title, load_app_version
 from utilis.config_loader import ConfigLoader
 
 
@@ -269,7 +270,7 @@ class MainWindow(QMainWindow):
         ("flux2_v3",   "FLUX.2 +1"),
     ]
 
-    _BEATS_TEXT_SIZE_DEFAULT = 12
+    _BEATS_TEXT_SIZE_DEFAULT = 14
     _BEATS_TEXT_SIZE_MIN = 8
     _BEATS_TEXT_SIZE_MAX = 36
     _BEATS_FONT_SIZE_RE = re.compile(r"font-size:\s*\d+px")
@@ -281,10 +282,13 @@ class MainWindow(QMainWindow):
     def __init__(self):
         super().__init__()
 
-        self.setWindowTitle("AI Cinematic Video Pipeline")
         self.resize(1100, 680)
         self.setMinimumWidth(1000)
         self.controller = PipelineController()
+        self._window_title = format_window_title(
+            load_app_version(self.controller.config_dir)
+        )
+        self.setWindowTitle(self._window_title)
 
         central = QWidget()
         layout = QVBoxLayout(central)
@@ -306,7 +310,6 @@ class MainWindow(QMainWindow):
         self.mode_tabs.addTab(self.tabs, "Main")
         self.sleepy_panel = SleepyPanel(self.controller)
         self.mode_tabs.addTab(self.sleepy_panel, "Clone")
-        self.mode_tabs.currentChanged.connect(self._on_mode_changed)
         layout.addWidget(self.mode_tabs)
 
         self.setCentralWidget(central)
@@ -1520,7 +1523,7 @@ class MainWindow(QMainWindow):
                 background-color: #0F0D13;
                 color: #E6E1E5;
                 font-family: 'Segoe UI', sans-serif;
-                font-size: 12px;
+                font-size:14px;
             }
             QMenuBar {
                 background-color: #1D1B20;
@@ -1546,7 +1549,7 @@ class MainWindow(QMainWindow):
                 border: 1px solid #211F26;
                 border-radius: 2px;
                 padding: 4px 12px;
-                min-height: 24px;
+                min-height: 28px;
                 font-weight: bold;
             }
             QPushButton:hover  { background-color: #2A282F; }
@@ -1558,7 +1561,7 @@ class MainWindow(QMainWindow):
                 border: 1px solid #211F26;
                 border-radius: 2px;
                 padding: 2px 6px;
-                min-height: 22px;
+                min-height: 26px;
             }
             QComboBox::drop-down { border: none; }
             QComboBox QAbstractItemView {
@@ -1573,7 +1576,7 @@ class MainWindow(QMainWindow):
                 border: 1px solid #211F26;
                 border-radius: 2px;
                 padding: 2px 6px;
-                min-height: 22px;
+                min-height: 26px;
             }
             QLineEdit:focus { border: 1px solid #96BDE2; }
             QSpinBox, QDoubleSpinBox {
@@ -1582,6 +1585,7 @@ class MainWindow(QMainWindow):
                 border: 1px solid #211F26;
                 border-radius: 2px;
                 padding: 2px 6px;
+                min-height: 26px;
             }
             QSpinBox::up-button, QDoubleSpinBox::up-button,
             QSpinBox::down-button, QDoubleSpinBox::down-button {
@@ -1614,7 +1618,7 @@ class MainWindow(QMainWindow):
                 border-radius: 2px;
                 padding: 4px;
                 font-family: 'Consolas', monospace;
-                font-size: 11px;
+                font-size:13px;
             }
             QPlainTextEdit:focus { border: 1px solid #96BDE2; }
             QTabWidget::pane {
@@ -1624,7 +1628,7 @@ class MainWindow(QMainWindow):
             QTabBar::tab {
                 background-color: #1D1B20;
                 border: 1px solid #211F26;
-                padding: 6px 14px;
+                padding: 8px 16px;
             }
             QTabBar::tab:selected {
                 background-color: #0F0D13;
@@ -1632,7 +1636,7 @@ class MainWindow(QMainWindow):
             }
             QTabBar::tab:hover { background-color: #2A282F; }
             QTabBar#modeTabBar::tab {
-                font-size: 14px;
+                font-size:16px;
                 font-weight: bold;
                 padding: 8px 28px;
             }
@@ -1681,7 +1685,7 @@ class MainWindow(QMainWindow):
 
         header_row = QHBoxLayout()
         self._draft_status_label = QLabel("Click \"Run Preview Images\" to generate a storyboard with FLUX schnell.")
-        self._draft_status_label.setStyleSheet("color:#8E8B90; font-size:11px;")
+        self._draft_status_label.setStyleSheet("color:#8E8B90; font-size:13px;")
         header_row.addWidget(self._draft_status_label, 1)
 
         btn_run_draft = QPushButton("▶ Run Preview Images")
@@ -1721,11 +1725,11 @@ class MainWindow(QMainWindow):
         header_row = QHBoxLayout()
         self._lightbox_status_label = QLabel(
             'Run "8. Final Images" to generate three seed variants for every visual beat.')
-        self._lightbox_status_label.setStyleSheet("color:#8E8B90; font-size:11px;")
+        self._lightbox_status_label.setStyleSheet("color:#8E8B90; font-size:13px;")
         header_row.addWidget(self._lightbox_status_label, 1)
         self._lightbox_total_badge = QLabel("Selected —")
         self._lightbox_total_badge.setStyleSheet(
-            "color:#8E8B90; font-size:12px; font-weight:bold; background:#1D1B20; "
+            "color:#8E8B90; font-size:14px; font-weight:bold; background:#1D1B20; "
             "border:1px solid #36343B; border-radius:8px; padding:1px 6px;"
         )
         self._lightbox_total_badge.setToolTip(
@@ -1865,7 +1869,7 @@ class MainWindow(QMainWindow):
             px = _load_thumbnail(path, _LIGHTBOX_THUMB_W, _LIGHTBOX_THUMB_H)
             if px.isNull():
                 label.setText("(error)")
-                label.setStyleSheet("color:#E73A4B; font-size:10px;")
+                label.setStyleSheet("color:#E73A4B; font-size:12px;")
                 continue
             label.setText("")
             label.setPixmap(px)
@@ -2006,7 +2010,7 @@ class MainWindow(QMainWindow):
             scene_number.setFixedWidth(72)
             scene_number.setAlignment(Qt.AlignmentFlag.AlignCenter)
             scene_number.setStyleSheet(
-                "color:#96BDE2; font-size:36px; font-weight:bold; "
+                "color:#96BDE2; font-size:38px; font-weight:bold; "
                 "background:transparent; border:none;"
             )
             scene_layout.addWidget(scene_number, 0, Qt.AlignmentFlag.AlignVCenter)
@@ -2030,11 +2034,11 @@ class MainWindow(QMainWindow):
             )
             hdr = QLabel(f"Scene {sid}  \u2014  {scene_texts.get(sid, '')[:120]}")
             hdr.setStyleSheet(
-                "color:#96BDE2; font-weight:bold; font-size:11px; background:transparent; border:none;")
+                "color:#96BDE2; font-weight:bold; font-size:13px; background:transparent; border:none;")
             hdr.setWordWrap(True)
             image_lbl = QLabel()
             image_lbl.setStyleSheet(
-                "color:#F3C98B; font-size:12px; font-weight:bold; background:#3A2D1E; "
+                "color:#F3C98B; font-size:14px; font-weight:bold; background:#3A2D1E; "
                 "border:1px solid #6B5130; border-radius:8px; padding:1px 6px;"
             )
             header_row.addWidget(bm_btn, 0, Qt.AlignmentFlag.AlignTop)
@@ -2083,7 +2087,7 @@ class MainWindow(QMainWindow):
                     self._lightbox_thumb_queue.append((img_lbl, img_path, sid, fname))
                 else:
                     img_lbl.setText("(missing)")
-                    img_lbl.setStyleSheet("color:#8E8B90; font-size:10px;")
+                    img_lbl.setStyleSheet("color:#8E8B90; font-size:12px;")
                     self._lightbox_thumb_mtime.setdefault(sid, {})[fname] = None
                 cell_lay.addWidget(img_lbl)
 
@@ -2091,7 +2095,7 @@ class MainWindow(QMainWindow):
                 lbl_row.setContentsMargins(0, 0, 0, 0)
                 vlbl = QLabel(variant_label)
                 vlbl.setStyleSheet(
-                    "color:#8E8B90; font-size:10px; background:transparent; border:none;")
+                    "color:#8E8B90; font-size:12px; background:transparent; border:none;")
                 chk = QCheckBox()
                 chk.setChecked(fname in selected_set or (not selected_set and os.path.exists(img_path)))
                 chk.setToolTip(f"Include {fname} in Final Clips")
@@ -2227,7 +2231,7 @@ class MainWindow(QMainWindow):
         if not checks:
             label.setText("Selected —")
             label.setStyleSheet(
-                "color:#8E8B90; font-size:12px; font-weight:bold; background:#1D1B20; "
+                "color:#8E8B90; font-size:14px; font-weight:bold; background:#1D1B20; "
                 "border:1px solid #36343B; border-radius:8px; padding:1px 6px;"
             )
             label.setToolTip("Images checked in all scenes, and how many the dubbed audio needs")
@@ -2483,7 +2487,7 @@ class MainWindow(QMainWindow):
         dlg.setStyleSheet(
             "QDialog   { background:#0F0D13; }"
             "QLabel    { color:#E6E1E5; background:transparent; border:none; }"
-            "QCheckBox { color:#E6E1E5; font-size:13px; spacing:6px; }"
+            "QCheckBox { color:#E6E1E5; font-size:15px; spacing:6px; }"
             "QCheckBox::indicator { width:16px; height:16px; }"
         )
         lay = QVBoxLayout(dlg)
@@ -2496,7 +2500,7 @@ class MainWindow(QMainWindow):
 
         metadata_lbl = QLabel()
         metadata_lbl.setAlignment(_Qt.AlignmentFlag.AlignCenter)
-        metadata_lbl.setStyleSheet("color:#E6E1E5; font-size:13px; font-weight:bold;")
+        metadata_lbl.setStyleSheet("color:#E6E1E5; font-size:15px; font-weight:bold;")
         lay.addWidget(metadata_lbl)
 
         # ── Selection checkbox row ────────────────────────────────────────────
@@ -2516,7 +2520,7 @@ class MainWindow(QMainWindow):
         btn_close = QPushButton("Close")
         info_lbl = QLabel()
         info_lbl.setAlignment(_Qt.AlignmentFlag.AlignCenter)
-        info_lbl.setStyleSheet("color:#8E8B90; font-size:11px;")
+        info_lbl.setStyleSheet("color:#8E8B90; font-size:13px;")
         for btn in (btn_prev, btn_tweak_prompt, btn_next, btn_close):
             btn.setStyleSheet(
                 "QPushButton { background:#36343B; color:#E6E1E5; border:none;"
@@ -2789,7 +2793,7 @@ class MainWindow(QMainWindow):
         lay.addWidget(img_lbl)
 
         run_status = QLabel("")
-        run_status.setStyleSheet("color:#8E8B90; font-size:11px;")
+        run_status.setStyleSheet("color:#8E8B90; font-size:13px;")
         lay.addWidget(run_status)
         run_progress = QProgressBar()
         run_progress.setRange(0, 100)
@@ -2806,7 +2810,7 @@ class MainWindow(QMainWindow):
 
         # ── Narration text (read-only) ────────────────────────────────────────
         narr_hdr = QLabel("Narration")
-        narr_hdr.setStyleSheet("color:#96BDE2; font-weight:bold; font-size:11px;")
+        narr_hdr.setStyleSheet("color:#96BDE2; font-weight:bold; font-size:13px;")
         lay.addWidget(narr_hdr)
 
         narr_view = QTextEdit()
@@ -2815,7 +2819,7 @@ class MainWindow(QMainWindow):
         narr_view.setFixedHeight(70)
         narr_view.setStyleSheet(
             "QTextEdit { background:#0F0D13; color:#E6E1E5; border:1px solid #36343B;"
-            " border-radius:3px; font-size:12px; padding:4px; }"
+            " border-radius:3px; font-size:14px; padding:4px; }"
         )
         lay.addWidget(narr_view)
 
@@ -2823,7 +2827,7 @@ class MainWindow(QMainWindow):
 
         # ── Prompt (editable) ────────────────────────────────────────────────
         prompt_hdr = QLabel("Image Prompt  (edit then click  Save & Redo  to regenerate)")
-        prompt_hdr.setStyleSheet("color:#96BDE2; font-weight:bold; font-size:11px;")
+        prompt_hdr.setStyleSheet("color:#96BDE2; font-weight:bold; font-size:13px;")
         lay.addWidget(prompt_hdr)
 
         prompt_edit = QTextEdit()
@@ -2831,7 +2835,7 @@ class MainWindow(QMainWindow):
         prompt_edit.setFixedHeight(110)
         prompt_edit.setStyleSheet(
             "QTextEdit { background:#0F0D13; color:#E6E1E5; border:1px solid #36343B;"
-            " border-radius:3px; font-size:14px; padding:4px; }"
+            " border-radius:3px; font-size:16px; padding:4px; }"
             "QTextEdit:focus { border:1px solid #96BDE2; }"
         )
         lay.addWidget(prompt_edit)
@@ -3206,10 +3210,10 @@ class MainWindow(QMainWindow):
                 if beat_match else ""
             )
             id_lbl = QLabel(f"Scene {scene_id}{image_detail}")
-            id_lbl.setStyleSheet("color:#96BDE2; font-weight:bold; font-size:11px; background:transparent; border:none;")
+            id_lbl.setStyleSheet("color:#96BDE2; font-weight:bold; font-size:13px; background:transparent; border:none;")
             text_lbl = QLabel(scene_texts.get(scene_id, ""))
             text_lbl.setWordWrap(True)
-            text_lbl.setStyleSheet("color:#E6E1E5; font-size:12px; background:transparent; border:none;")
+            text_lbl.setStyleSheet("color:#E6E1E5; font-size:14px; background:transparent; border:none;")
             text_lbl.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
             text_block.addWidget(id_lbl)
             text_block.addWidget(text_lbl)
@@ -3222,7 +3226,7 @@ class MainWindow(QMainWindow):
             btn_delete.setFixedSize(28, 28)
             btn_delete.setStyleSheet(
                 "QPushButton { color:#E73A4B; background:#1D1B20; border:1px solid #36343B; "
-                "border-radius:3px; font-size:14px; padding:0; }"
+                "border-radius:3px; font-size:16px; padding:0; }"
                 "QPushButton:hover { background:#2A282F; }"
             )
             btn_delete.clicked.connect(lambda checked, p=image_file, c=card: self._delete_draft_image(p, c))
@@ -3244,7 +3248,7 @@ class MainWindow(QMainWindow):
     }
     _BTN_SS = (
         "QPushButton {{ background-color:{bg}; color:white; font-weight:bold; "
-        "font-size:13px; border-radius:5px; padding:4px 14px; border:none; }}"
+        "font-size:15px; border-radius:5px; padding:4px 14px; border:none; }}"
         "QPushButton:hover {{ background-color:{hv}; }}"
         "QPushButton:pressed {{ background-color:{hv}; }}"
         "QPushButton:disabled {{ background-color:#555; color:#999; }}"
@@ -3258,7 +3262,7 @@ class MainWindow(QMainWindow):
         # ── Toolbar ──────────────────────────────────────────────────────────
         bar = QHBoxLayout()
         self._dub_status_label = QLabel("Load scenes to start editing dubbed text.")
-        self._dub_status_label.setStyleSheet("color:#8E8B90; font-size:11px;")
+        self._dub_status_label.setStyleSheet("color:#8E8B90; font-size:13px;")
         bar.addWidget(self._dub_status_label, 1)
 
         btn_load = QPushButton("Load from Scenes")
@@ -3336,7 +3340,7 @@ class MainWindow(QMainWindow):
             Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter
         )
         self._dub_duration_label.setStyleSheet(
-            "color:#E6E1E5; font-size:12px; font-weight:bold;"
+            "color:#E6E1E5; font-size:14px; font-weight:bold;"
         )
 
         bar.addWidget(btn_load)
@@ -3395,7 +3399,7 @@ class MainWindow(QMainWindow):
         btn_close_find.clicked.connect(self._dub_close_find_panel)
 
         self._dub_find_status = QLabel("")
-        self._dub_find_status.setStyleSheet("color:#8E8B90; font-size:11px;")
+        self._dub_find_status.setStyleSheet("color:#8E8B90; font-size:13px;")
 
         fp.addWidget(QLabel("Find:"))
         fp.addWidget(self._dub_find_input, 2)
@@ -3456,7 +3460,7 @@ class MainWindow(QMainWindow):
         self._beats_status_label = QLabel(
             "Extract shared visual beats, review them against the narration, then build prompts."
         )
-        self._beats_status_label.setStyleSheet("color:#8E8B90; font-size:11px;")
+        self._beats_status_label.setStyleSheet("color:#8E8B90; font-size:13px;")
         self._beats_status_label.setWordWrap(True)
         header_row.addWidget(self._beats_status_label, 1)
 
@@ -3468,7 +3472,7 @@ class MainWindow(QMainWindow):
         reset_a.setToolTip("Reset text size to default")
         reset_a.setStyleSheet(
             "QPushButton { background:transparent; border:none; color:#E6E1E5; "
-            "font-weight:bold; font-size:16px; padding:0; min-height:24px; }"
+            "font-weight:bold; font-size:18px; padding:0; min-height:24px; }"
             "QPushButton:hover { color:#96BDE2; }"
         )
         reset_a.clicked.connect(self._beats_reset_text_size)
@@ -3480,8 +3484,8 @@ class MainWindow(QMainWindow):
         self._beats_text_size_slider.valueChanged.connect(self._beats_set_text_size)
         self._beats_text_size_label = QLabel(f"{self._BEATS_TEXT_SIZE_DEFAULT}px")
         self._beats_text_size_label.setObjectName("beatsTextSizeValue")
-        self._beats_text_size_label.setFixedWidth(36)
-        self._beats_text_size_label.setStyleSheet("color:#8E8B90; font-size:10px; border:none;")
+        self._beats_text_size_label.setFixedWidth(44)
+        self._beats_text_size_label.setStyleSheet("color:#8E8B90; font-size:12px; border:none;")
         header_row.addWidget(reset_a)
         header_row.addWidget(self._beats_text_size_slider)
         header_row.addWidget(self._beats_text_size_label)
@@ -3709,7 +3713,7 @@ class MainWindow(QMainWindow):
                 f"Scene {sid}  ·  {len(beats)} visual beat(s)"
                 + (f"  ·  {sentence_count} sentences in narration" if sentence_count else "")
             )
-            title.setStyleSheet("color:#96BDE2; font-weight:bold; font-size:11px; border:none;")
+            title.setStyleSheet("color:#96BDE2; font-weight:bold; font-size:13px; border:none;")
             header = QHBoxLayout()
             header.setContentsMargins(0, 0, 0, 0)
             header.setSpacing(8)
@@ -3726,7 +3730,7 @@ class MainWindow(QMainWindow):
             narration_label = QLabel(narration or "(empty narration)")
             narration_label.setWordWrap(True)
             narration_label.setStyleSheet(
-                "color:#96BDE2; font-size:12px; background:#131118; "
+                "color:#96BDE2; font-size:14px; background:#131118; "
                 "border:1px solid #2a2830; border-radius:2px; padding:6px;"
             )
             card_layout.addWidget(narration_label)
@@ -3735,7 +3739,7 @@ class MainWindow(QMainWindow):
                 empty = QLabel(
                     "No camera-ready beat in this narration. Commentary-only scenes stay empty."
                 )
-                empty.setStyleSheet("color:#8E8B90; font-size:12px; border:none;")
+                empty.setStyleSheet("color:#8E8B90; font-size:14px; border:none;")
                 card_layout.addWidget(empty)
             for index, beat in enumerate(beats, 1):
                 manual = beat.source == "manually_edited"
@@ -3750,7 +3754,7 @@ class MainWindow(QMainWindow):
                 beat_label.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
                 beat_label.setToolTip("Open this visual beat")
                 beat_label.setStyleSheet(
-                    "color:#9FD6B8; font-size:12px; background:#131118; "
+                    "color:#9FD6B8; font-size:14px; background:#131118; "
                     "border:1px solid #2a2830; border-radius:2px; padding:5px;"
                 )
                 beat_label.mousePressEvent = (
@@ -3761,7 +3765,7 @@ class MainWindow(QMainWindow):
                 if beat.source_quote:
                     quote = QLabel(f"quote: {beat.source_quote}")
                     quote.setWordWrap(True)
-                    quote.setStyleSheet("color:#8E8B90; font-size:11px; border:none; padding-left:8px;")
+                    quote.setStyleSheet("color:#8E8B90; font-size:13px; border:none; padding-left:8px;")
                     quote.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
                     quote.mousePressEvent = (
                         lambda event, s=sid, beat_index=index:
@@ -4005,12 +4009,12 @@ class MainWindow(QMainWindow):
         popup_controls.addWidget(QLabel("Text size:"))
         font_slider = QSlider(Qt.Orientation.Horizontal)
         font_slider.setRange(8, 36)
-        font_slider.setValue(15)
+        font_slider.setValue(17)
         font_slider.setFixedWidth(120)
         font_slider.setToolTip("Adjust popup text size")
         popup_controls.addWidget(font_slider)
-        font_size_label = QLabel("15px")
-        font_size_label.setFixedWidth(32)
+        font_size_label = QLabel("17px")
+        font_size_label.setFixedWidth(48)
         popup_controls.addWidget(font_size_label)
         fullscreen_button = QPushButton("⛶")
         fullscreen_button.setFixedSize(30, 30)
@@ -4141,7 +4145,7 @@ class MainWindow(QMainWindow):
         _set_popup_font_size(font_slider.value())
 
         status = QLabel("")
-        status.setStyleSheet("color:#8E8B90; font-size:11px;")
+        status.setStyleSheet("color:#8E8B90; font-size:13px;")
         layout.addWidget(status)
         progress = QProgressBar()
         progress.setRange(0, 100)
@@ -4361,7 +4365,7 @@ class MainWindow(QMainWindow):
         root.setSpacing(6)
 
         self._prompts_status_label = QLabel("Build prompts or reload translations to populate scenes.")
-        self._prompts_status_label.setStyleSheet("color:#8E8B90; font-size:11px;")
+        self._prompts_status_label.setStyleSheet("color:#8E8B90; font-size:13px;")
         root.addWidget(self._prompts_status_label)
 
         from prompts.visual_styles import visual_style_choices
@@ -4607,7 +4611,7 @@ class MainWindow(QMainWindow):
         dialog.setWindowTitle("Manage Project Aesthetic Profiles")
         dialog.resize(900, 600)
         dialog.setStyleSheet(
-            "QListWidget, QLineEdit, QPlainTextEdit, QLabel, QPushButton, QCheckBox { font-size:14px; }"
+            "QListWidget, QLineEdit, QPlainTextEdit, QLabel, QPushButton, QCheckBox { font-size:16px; }"
         )
         layout = QHBoxLayout(dialog)
 
@@ -4976,7 +4980,7 @@ class MainWindow(QMainWindow):
             elif pending:
                 title_extra = " | pending"
             title = QLabel(f"Scene {sid} | {len(rows)} visual beat(s)" + title_extra)
-            title.setStyleSheet("color:#96BDE2; font-weight:bold; font-size:11px; border:none;")
+            title.setStyleSheet("color:#96BDE2; font-weight:bold; font-size:13px; border:none;")
             title.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
             layout.addWidget(title)
             for index, row in enumerate(rows, 1):
@@ -5006,13 +5010,13 @@ class MainWindow(QMainWindow):
                     value_label.setToolTip(
                         f"{saved_location} image saved. Click to open this visual beat")
                     value_label.setStyleSheet(
-                        "color:#C9A6E6; font-size:12px; background:#173326; "
+                        "color:#C9A6E6; font-size:14px; background:#173326; "
                         "border:2px solid #9FD6B8; border-radius:2px; padding:5px;"
                     )
                 else:
                     value_label.setToolTip("Open this visual beat")
                     value_label.setStyleSheet(
-                        "color:#C9A6E6; font-size:12px; background:#131118; "
+                        "color:#C9A6E6; font-size:14px; background:#131118; "
                         "border:1px solid #2a2830; border-radius:2px; padding:5px;"
                     )
                 value_label.mousePressEvent = (
@@ -5220,12 +5224,12 @@ class MainWindow(QMainWindow):
         popup_controls.addWidget(QLabel("Text size:"))
         font_slider = QSlider(Qt.Orientation.Horizontal)
         font_slider.setRange(8, 36)
-        font_slider.setValue(15)
+        font_slider.setValue(17)
         font_slider.setFixedWidth(120)
         font_slider.setToolTip("Adjust popup text size")
         popup_controls.addWidget(font_slider)
-        font_size_label = QLabel("15px")
-        font_size_label.setFixedWidth(32)
+        font_size_label = QLabel("17px")
+        font_size_label.setFixedWidth(48)
         popup_controls.addWidget(font_size_label)
         fullscreen_button = QPushButton("⛶")
         fullscreen_button.setFixedSize(30, 30)
@@ -5782,7 +5786,7 @@ class MainWindow(QMainWindow):
         layout.addWidget(preview)
 
         run_status = QLabel("")
-        run_status.setStyleSheet("color:#8E8B90; font-size:11px;")
+        run_status.setStyleSheet("color:#8E8B90; font-size:13px;")
         run_progress = QProgressBar()
         run_progress.setRange(0, 100)
         run_progress.setVisible(False)
@@ -5791,17 +5795,17 @@ class MainWindow(QMainWindow):
 
         for heading, text in (("English original", original), ("Italian translation", italian)):
             heading_label = QLabel(heading)
-            heading_label.setStyleSheet("font-size:14px; font-weight:bold;")
+            heading_label.setStyleSheet("font-size:16px; font-weight:bold;")
             layout.addWidget(heading_label)
             view = QTextEdit()
             view.setPlainText(text)
             view.setReadOnly(True)
             view.setFixedHeight(70)
-            view.setStyleSheet("QTextEdit { font-size:16px; }")
+            view.setStyleSheet("QTextEdit { font-size:18px; }")
             layout.addWidget(view)
 
         original_prompt_label = QLabel("Original Llama prompt (read only)")
-        original_prompt_label.setStyleSheet("font-size:15px; font-weight:bold;")
+        original_prompt_label.setStyleSheet("font-size:17px; font-weight:bold;")
         layout.addWidget(original_prompt_label)
         original_prompt_view = QTextEdit()
         original_prompt_view.setPlainText(llama_prompt)
@@ -5809,17 +5813,17 @@ class MainWindow(QMainWindow):
         original_prompt_view.setMinimumHeight(100)
         original_prompt_view.setStyleSheet(
             "QTextEdit { background:#131118; color:#C9A6E6; border:1px solid #36343B; "
-            "border-radius:3px; padding:5px; font-size:19px; }"
+            "border-radius:3px; padding:5px; font-size:21px; }"
         )
         layout.addWidget(original_prompt_view)
 
         working_prompt_label = QLabel("Working prompt")
-        working_prompt_label.setStyleSheet("font-size:15px; font-weight:bold;")
+        working_prompt_label.setStyleSheet("font-size:17px; font-weight:bold;")
         layout.addWidget(working_prompt_label)
         prompt_edit = QTextEdit()
         prompt_edit.setPlainText(working_prompt)
         prompt_edit.setMinimumHeight(120)
-        prompt_edit.setStyleSheet("QTextEdit { font-size:19px; }")
+        prompt_edit.setStyleSheet("QTextEdit { font-size:21px; }")
         layout.addWidget(prompt_edit)
 
         tuning = QHBoxLayout()
@@ -6131,7 +6135,7 @@ class MainWindow(QMainWindow):
         else:
             bg, border, color = "#3A1E1E", "#6B3030", "#F3908B"   # red — over
         return (
-            f"color:{color}; font-size:12px; font-weight:bold; background:{bg}; "
+            f"color:{color}; font-size:14px; font-weight:bold; background:{bg}; "
             f"border:1px solid {border}; border-radius:8px; padding:1px 6px;"
         )
 
@@ -6199,7 +6203,7 @@ class MainWindow(QMainWindow):
         btn.setText(icon)
         btn.setStyleSheet(
             f"QPushButton {{ background:{bg}; color:{col}; border:1px solid {border}; "
-            f"border-radius:3px; font-size:14px; "
+            f"border-radius:3px; font-size:16px; "
             f"min-width:28px; max-width:28px; min-height:28px; max-height:28px; padding:0; }}"
             f"QPushButton:hover {{ background:#2A282F; }}"
         )
@@ -6469,43 +6473,43 @@ class MainWindow(QMainWindow):
             # Header row: scene label | char count | preview btn
             hdr = QHBoxLayout()
             id_lbl = QLabel(f"Scene {sid}")
-            id_lbl.setStyleSheet("color:#96BDE2; font-weight:bold; font-size:11px; background:transparent; border:none;")
+            id_lbl.setStyleSheet("color:#96BDE2; font-weight:bold; font-size:13px; background:transparent; border:none;")
             char_lbl = QLabel(f"{len(dubbed)} chars")
-            char_lbl.setStyleSheet("color:#8E8B90; font-size:10px; background:transparent; border:none;")
+            char_lbl.setStyleSheet("color:#8E8B90; font-size:12px; background:transparent; border:none;")
             char_lbl.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
 
             speed_lbl = QLabel(self._dub_segment_speed_text(sid))
             speed_lbl.setToolTip("Speech speed used to dub this scene")
             speed_lbl.setStyleSheet(
-                "color:#C9A6E6; font-size:10px; font-weight:bold; background:#2A2438; "
+                "color:#C9A6E6; font-size:12px; font-weight:bold; background:#2A2438; "
                 "border:1px solid #46365A; border-radius:8px; padding:1px 6px;"
             )
 
             duration_lbl = QLabel(self._dub_segment_duration(sid))
             duration_lbl.setToolTip("Length of this scene's dubbed audio")
             duration_lbl.setStyleSheet(
-                "color:#9FD6B8; font-size:10px; font-weight:bold; background:#1E3A2C; "
+                "color:#9FD6B8; font-size:12px; font-weight:bold; background:#1E3A2C; "
                 "border:1px solid #2F5B41; border-radius:8px; padding:1px 6px;"
             )
 
             image_lbl = QLabel()
             image_lbl.setStyleSheet(
-                "color:#F3C98B; font-size:12px; font-weight:bold; background:#3A2D1E; "
+                "color:#F3C98B; font-size:14px; font-weight:bold; background:#3A2D1E; "
                 "border:1px solid #6B5130; border-radius:8px; padding:1px 6px;"
             )
 
             font_size_slider = QSlider(Qt.Orientation.Horizontal)
             font_size_slider.setRange(8, 36)
-            font_size_slider.setValue(15)
+            font_size_slider.setValue(17)
             font_size_slider.setFixedWidth(90)
             font_size_slider.setToolTip("Adjust translated text size for this scene")
             font_size_title = QLabel("Text size:")
             font_size_title.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
-            font_size_title.setToolTip("Click to reset text size to 15px")
-            font_size_lbl = QLabel("15px")
-            font_size_lbl.setFixedWidth(28)
+            font_size_title.setToolTip("Click to reset text size to 17px")
+            font_size_lbl = QLabel("17px")
+            font_size_lbl.setFixedWidth(44)
             font_size_lbl.setStyleSheet(
-                "color:#8E8B90; font-size:10px; background:transparent; border:none;"
+                "color:#8E8B90; font-size:12px; background:transparent; border:none;"
             )
 
             preview_btn = QPushButton("▶")
@@ -6542,7 +6546,7 @@ class MainWindow(QMainWindow):
             orig_lbl = QLabel(original)
             orig_lbl.setWordWrap(True)
             orig_lbl.setStyleSheet(
-                "color:#5a6470; font-size:12px; background:#131118; "
+                "color:#5a6470; font-size:14px; background:#131118; "
                 "border:1px solid #2a2830; border-radius:2px; padding:4px;"
             )
             cl.addWidget(orig_lbl)
@@ -6585,7 +6589,7 @@ class MainWindow(QMainWindow):
             _apply_font_size(font_size_slider.value())
             font_size_slider.valueChanged.connect(_apply_font_size)
             font_size_title.mousePressEvent = (
-                lambda event, slider=font_size_slider: slider.setValue(15)
+                lambda event, slider=font_size_slider: slider.setValue(17)
                 if event.button() == Qt.MouseButton.LeftButton else None
             )
             ed.document().documentLayout().documentSizeChanged.connect(
@@ -6692,13 +6696,13 @@ class MainWindow(QMainWindow):
         if active:
             btn.setStyleSheet(
                 "QPushButton { background:#4A3800; color:#FFD600; border:1px solid #FFD600; "
-                "border-radius:3px; font-size:14px; min-width:28px; min-height:28px; padding:0; }"
+                "border-radius:3px; font-size:16px; min-width:28px; min-height:28px; padding:0; }"
                 "QPushButton:hover { background:#5A4A00; }"
             )
         else:
             btn.setStyleSheet(
                 "QPushButton { background:#2A2830; color:#8E8B90; border:1px solid #36343B; "
-                "border-radius:3px; font-size:14px; min-width:28px; min-height:28px; padding:0; }"
+                "border-radius:3px; font-size:16px; min-width:28px; min-height:28px; padding:0; }"
                 "QPushButton:hover { background:#36343B; }"
             )
 
@@ -6793,10 +6797,10 @@ class MainWindow(QMainWindow):
     def _dub_update_spell_btn_style(self) -> None:
         """Color the active IT/EN button; dim the inactive one."""
         active_ss   = ("QPushButton { background:#2A5298; color:#FFFFFF; border:1px solid #4A72B8; "
-                       "border-radius:3px; font-size:12px; padding:0 6px; }"
+                       "border-radius:3px; font-size:14px; padding:0 6px; }"
                        "QPushButton:hover { background:#3A63A8; }")
         inactive_ss = ("QPushButton { background:#2A2830; color:#8E8B90; border:1px solid #3A3840; "
-                       "border-radius:3px; font-size:12px; padding:0 6px; }"
+                       "border-radius:3px; font-size:14px; padding:0 6px; }"
                        "QPushButton:hover { background:#3A3640; }")
         for key, btn in getattr(self, "_dub_spell_btns", {}).items():
             btn.setStyleSheet(active_ss if key == self._dub_spell_lang else inactive_ss)
@@ -7505,11 +7509,11 @@ class MainWindow(QMainWindow):
 
         header_row = QHBoxLayout()
         self._script_path_label = QLabel("No project loaded")
-        self._script_path_label.setStyleSheet("color:#8E8B90; font-size:11px;")
+        self._script_path_label.setStyleSheet("color:#8E8B90; font-size:13px;")
         header_row.addWidget(self._script_path_label, 1)
 
         header_row.addWidget(QLabel("Text size:"))
-        self._script_font_size = 15
+        self._script_font_size = 17
         self._script_font_size_slider = QSlider(Qt.Orientation.Horizontal)
         self._script_font_size_slider.setMinimum(8)
         self._script_font_size_slider.setMaximum(36)
@@ -7519,8 +7523,8 @@ class MainWindow(QMainWindow):
         self._script_font_size_slider.valueChanged.connect(self._on_script_font_size_changed)
         header_row.addWidget(self._script_font_size_slider)
         self._script_font_size_label = QLabel(f"{self._script_font_size}px")
-        self._script_font_size_label.setStyleSheet("color:#8E8B90; font-size:11px;")
-        self._script_font_size_label.setFixedWidth(28)
+        self._script_font_size_label.setStyleSheet("color:#8E8B90; font-size:13px;")
+        self._script_font_size_label.setFixedWidth(44)
         header_row.addWidget(self._script_font_size_label)
         root.addLayout(header_row)
 
@@ -8154,12 +8158,6 @@ class MainWindow(QMainWindow):
 
         subprocess.Popen([sys.executable] + sys.argv, cwd=os.getcwd())
         QCoreApplication.quit()
-
-    def _on_mode_changed(self, index: int) -> None:
-        if self.mode_tabs.tabText(index) == "Clone":
-            self.setWindowTitle("AI Cinematic Video Pipeline — Clone")
-        else:
-            self.setWindowTitle("AI Cinematic Video Pipeline")
 
     def closeEvent(self, event) -> None:
         voice_run = getattr(self, "_vox_run", None)
