@@ -13,7 +13,7 @@ from typing import List, Sequence, Tuple
 MAX_WORDS_PER_CHUNK = 34
 CLAUSE_PAUSE_MS = 60
 SENTENCE_PAUSE_MS = 280
-TAIL_MS = 30
+TAIL_MS = 60
 FADE_MS = 10
 MIN_WORDS = 5
 WHITESPACE_SPLIT_WORDS = 30
@@ -78,8 +78,12 @@ def pause_samples(
     return int(round(int(sample_rate) * max(0, int(milliseconds)) / 1000.0))
 
 
-def trim_edges(audio, sample_rate: int, tail_ms: int = TAIL_MS, threshold: float = 0.01):
-    """Drop leading and trailing silence, leaving a short room tail."""
+def trim_edges(audio, sample_rate: int, tail_ms: int = TAIL_MS, threshold: float = 0.003):
+    """Drop leading and trailing silence, leaving a short room tail.
+
+    The threshold is under a quiet Italian ending (-ne, -le, -re), so that
+    syllable is kept. The tail after the last kept sample is 60 ms.
+    """
     import numpy as np
 
     samples = np.asarray(audio, dtype=np.float32).reshape(-1)

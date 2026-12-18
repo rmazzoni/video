@@ -645,6 +645,18 @@ class SleepyPanel(QWidget):
         self._vox_polish.toggled.connect(self._on_vox_render_changed)
         layout.addWidget(self._vox_polish)
 
+        glossary_row = QHBoxLayout()
+        self._glossary_button = QPushButton("Pronunciation glossary")
+        self._glossary_button.setToolTip(
+            "Spoken Italian for acronyms and foreign names, one JSON file "
+            "for every paragraph. Add a line such as "
+            "\"Sébastien Lecornu\": \"Sebastièn Lecornù\", save, then redub."
+        )
+        self._glossary_button.clicked.connect(self._open_pronunciation_glossary)
+        glossary_row.addWidget(self._glossary_button)
+        glossary_row.addStretch(1)
+        layout.addLayout(glossary_row)
+
         self._qwen_box = QWidget()
         qwen_layout = QVBoxLayout(self._qwen_box)
         qwen_layout.setContentsMargins(0, 0, 0, 0)
@@ -813,6 +825,17 @@ class SleepyPanel(QWidget):
         self._qwen_box.setVisible(not italian)
         if hasattr(self, "_speak_button"):
             self._speak_button.setText("Speak Italian" if italian else "Speak English")
+
+    def _open_pronunciation_glossary(self) -> None:
+        from narration.voxcpm_voice import VOICE_SCRIPTS
+
+        path = os.path.join(str(VOICE_SCRIPTS), "pronunciation_glossary.json")
+        if not os.path.isfile(path):
+            self._fail(
+                "The pronunciation glossary is not there yet.\n" + path
+            )
+            return
+        os.startfile(path)
 
     def _on_vox_render_changed(self, *_args) -> None:
         self._save_voice_prefs()

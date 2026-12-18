@@ -877,6 +877,8 @@ class SleepyPanelTests(unittest.TestCase):
         self.assertEqual(panel._vox_pause.value(), int(panel._prefs["paragraph_pause_ms"]))
         self.assertEqual(panel._vox_polish.text(), "Voice polish (EQ + loudness)")
         self.assertEqual(panel._vox_polish.isChecked(), bool(panel._prefs["voice_polish"]))
+        voice_buttons = [button.text() for button in voice_page.findChildren(QPushButton)]
+        self.assertIn("Pronunciation glossary", voice_buttons)
         self.assertEqual(dubbing._chunk_words, int(panel._prefs["vox_max_words"]))
         self.assertEqual(dubbing._clause_pause_ms, int(panel._prefs["vox_clause_pause_ms"]))
         self.assertEqual(dubbing._sentence_pause_ms, int(panel._prefs["vox_sentence_pause_ms"]))

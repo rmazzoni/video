@@ -12,6 +12,7 @@ from narration.text_chunker import (
     CLAUSE_PAUSE_MS,
     MAX_WORDS_PER_CHUNK,
     SENTENCE_PAUSE_MS,
+    TAIL_MS,
     pause_samples,
     split_paragraph,
     stitch_chunks,
@@ -164,9 +165,10 @@ class StitchTests(unittest.TestCase):
         self.assertTrue(np.all(joined_sentence[tone_a.size:tone_a.size + sentence] == 0))
         self.assertGreater(joined_sentence.size, joined_clause.size)
 
-    def test_trim_leaves_thirty_milliseconds_of_tail(self):
+    def test_trim_leaves_sixty_milliseconds_of_tail(self):
         rate = 48000
-        keep = int(round(rate * 30 / 1000))
+        self.assertEqual(TAIL_MS, 60)
+        keep = int(round(rate * TAIL_MS / 1000))
         body = np.full(rate // 10, 0.4, dtype=np.float32)
         audio = np.concatenate([
             np.zeros(int(0.2 * rate), dtype=np.float32),
@@ -176,3 +178,22 @@ class StitchTests(unittest.TestCase):
         trimmed = trim_edges(audio, rate)
         self.assertEqual(trimmed.size, keep + body.size + keep)
         self.assertTrue(np.array_equal(trimmed[keep:keep + body.size], body))
+
+    def test_trim_keeps_a_quiet_italian_ending(self):
+        rate = 48000
+        keep = int(round(rate * TAIL_MS / 1000))
+        body = np.full(rate // 10, 0.4, dtype=np.float32)
+        # Louder than 0.003, quieter than the old 0.01 cutoff, and longer
+        # than the tail, so a soft "-ne" is not clipped to the room tail.
+        quiet = np.full(int(0.2 * rate), 0.005, dtype=np.float32)
+        audio = np.concatenate([
+            np.zeros(int(0.2 * rate), dtype=np.float32),
+            body,
+            quiet,
+            np.zeros(int(0.2 * rate), dtype=np.float32),
+        ])
+        trimmed = trim_edges(audio, rate)
+        self.assertGreater(quiet.size, keep)
+        self.assertEqual(trimmed.size, keep + body.size + quiet.size + keep)
+        quiet_at = keep + body.size
+        self.assertTrue(np.array_equal(trimmed[quiet_at:quiet_at + quiet.size], quiet))
