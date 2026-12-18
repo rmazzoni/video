@@ -2241,8 +2241,14 @@ class PipelineController(QObject):
         return self._gpu_owner
 
     def reserve_gpu(self, owner: str) -> bool:
-        """Block HiDream and the voice model from sharing the GPU."""
+        """Block HiDream and the voice model from sharing the GPU.
+
+        The same owner may reserve again. The cloned voice stays loaded
+        between paragraphs and already holds the card.
+        """
         name = str(owner or "").strip() or "other"
+        if self._gpu_owner == name:
+            return not self.is_busy()
         if self._gpu_owner or self.is_busy():
             return False
         self._gpu_owner = name
@@ -2254,6 +2260,10 @@ class PipelineController(QObject):
 
     def run_pipeline(self, stage: str = "full", extra_config: dict = None, project_path: str = None) -> None:
         """Run one stage. project_path leaves the Main project on the controller."""
+        if self._gpu_owner == "clone-voice":
+            from narration.voxcpm_voice import release_idle_italian_voice
+            if release_idle_italian_voice():
+                self._gpu_owner = ""
         if self._gpu_owner:
             error = (
                 f"The GPU is in use ({self._gpu_owner}). "

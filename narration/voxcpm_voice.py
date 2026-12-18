@@ -65,6 +65,11 @@ class VoiceRun:
             if self._cancel.is_set() and process.poll() is None:
                 process.kill()
 
+    def unbind(self) -> None:
+        """Drop the handle without stopping a voice that should stay loaded."""
+        with self._lock:
+            self._process = None
+
     def stop(self) -> None:
         self._cancel.set()
         with self._lock:
@@ -314,6 +319,213 @@ def voice_env(gpu_uuid: str) -> dict:
     return env
 
 
+class _ItalianVoice:
+    """One VoxCPM2 process. The first paragraph loads it. Later ones reuse it."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._process: Optional[subprocess.Popen] = None
+        self._gpu: Optional[dict] = None
+        self._ready = False
+        self._stderr: List[str] = []
+
+    def running(self) -> bool:
+        process = self._process
+        return bool(self._ready and process is not None and process.poll() is None)
+
+    def prepare(self) -> dict:
+        with self._lock:
+            if self._gpu is None or not self.running():
+                self._gpu = validate_request()
+            return dict(self._gpu)
+
+    def ensure(self, on_progress: Callable[[str], None]) -> None:
+        with self._lock:
+            self._ensure_locked(on_progress)
+
+    def speak(
+        self,
+        job: dict,
+        on_progress: Callable[[str], None],
+        on_line: Callable[[str], None],
+        voice_run: Optional[VoiceRun],
+    ) -> None:
+        with self._lock:
+            self._ensure_locked(on_progress)
+            process = self._process
+            if voice_run is not None and process is not None:
+                voice_run.bind(process)
+            try:
+                if voice_run is not None and voice_run.cancelled():
+                    raise VoiceCancelled("Voice cancelled.")
+                self._write_locked({"cmd": "speak", **job})
+                while True:
+                    if voice_run is not None and voice_run.cancelled():
+                        self._kill_locked()
+                        raise VoiceCancelled("Voice cancelled.")
+                    try:
+                        line = self._readline_locked()
+                    except RuntimeError:
+                        if voice_run is not None and voice_run.cancelled():
+                            raise VoiceCancelled("Voice cancelled.")
+                        raise
+                    if line == "JOB DONE":
+                        return
+                    if line.startswith("ERROR "):
+                        raise RuntimeError(line[6:].strip() or "The Italian voice failed.")
+                    on_line(line)
+            finally:
+                if (
+                    voice_run is not None
+                    and self._process is not None
+                    and self._process.poll() is None
+                ):
+                    voice_run.unbind()
+
+    def shutdown(self) -> None:
+        """Unload the clone. A paragraph that is already speaking is killed."""
+        process = self._process
+        if not self._lock.acquire(blocking=False):
+            self._ready = False
+            if process is not None and process.poll() is None:
+                process.kill()
+            return
+        try:
+            self._shutdown_locked()
+        finally:
+            self._lock.release()
+
+    def release_if_idle(self) -> bool:
+        """Unload a clone that is waiting. False while one is loading or speaking."""
+        if not self._lock.acquire(blocking=False):
+            return False
+        try:
+            self._shutdown_locked()
+            return True
+        finally:
+            self._lock.release()
+
+    def _ensure_locked(self, on_progress: Callable[[str], None]) -> None:
+        if self.running():
+            return
+        self._shutdown_locked()
+        self._gpu = validate_request()
+        on_progress("Loading the cloned voice…")
+        release_comfy_memory()
+        creationflags = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
+        self._stderr = []
+        self._process = subprocess.Popen(
+            [str(VOICE_PYTHON), str(worker_script()), "--serve"],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            env=voice_env(str(self._gpu["uuid"])),
+            creationflags=creationflags,
+        )
+        threading.Thread(target=self._drain_stderr, args=(self._process,), daemon=True).start()
+        self._write_locked({
+            "cmd": "load",
+            "model": str(MODEL_DIR),
+            "lora": str(LORA_DIR),
+            "ref_audio": str(REF_WAV),
+            "ref_text": REF_TEXT,
+            "cfg": CFG_VALUE,
+            "steps": STEPS,
+            "seed": SEED,
+            "lang": "it",
+        })
+        line = self._readline_locked()
+        if line != "READY":
+            detail = line or self._failure_text("The Italian voice did not load.")
+            self._shutdown_locked()
+            raise RuntimeError(detail)
+        self._ready = True
+        on_progress("Cloned voice is ready.")
+
+    def _write_locked(self, payload: dict) -> None:
+        process = self._process
+        if process is None or process.stdin is None:
+            raise RuntimeError("The Italian voice is not running.")
+        process.stdin.write(json.dumps(payload, ensure_ascii=False) + "\n")
+        process.stdin.flush()
+
+    def _readline_locked(self) -> str:
+        process = self._process
+        if process is None or process.stdout is None:
+            raise RuntimeError("The Italian voice is not running.")
+        line = process.stdout.readline()
+        if not line:
+            self._ready = False
+            detail = self._failure_text("The Italian voice stopped.")
+            self._shutdown_locked()
+            raise RuntimeError(detail)
+        return line.strip()
+
+    def _kill_locked(self) -> None:
+        process = self._process
+        self._ready = False
+        if process is not None and process.poll() is None:
+            process.kill()
+
+    def _shutdown_locked(self) -> None:
+        process = self._process
+        self._process = None
+        self._ready = False
+        if process is None or process.poll() is not None:
+            return
+        try:
+            if process.stdin is not None:
+                process.stdin.write(json.dumps({"cmd": "quit"}) + "\n")
+                process.stdin.flush()
+        except Exception:
+            pass
+        try:
+            process.wait(timeout=2)
+        except Exception:
+            if process.poll() is None:
+                process.kill()
+
+    def _drain_stderr(self, process: subprocess.Popen) -> None:
+        if process.stderr is None:
+            return
+        try:
+            for line in process.stderr:
+                text = str(line).strip()
+                if text:
+                    self._stderr.append(text)
+                    del self._stderr[:-20]
+        except Exception:
+            return
+
+    def _failure_text(self, fallback: str) -> str:
+        tail = "\n".join(self._stderr[-8:]).strip()
+        return tail or fallback
+
+
+_VOICE = _ItalianVoice()
+
+
+def italian_voice_running() -> bool:
+    return _VOICE.running()
+
+
+def warm_italian_voice(on_progress: Optional[Callable[[str], None]] = None) -> None:
+    """Load the clone if it is not already resident."""
+    _VOICE.ensure(on_progress or (lambda _message: None))
+
+
+def shutdown_italian_voice() -> None:
+    _VOICE.shutdown()
+
+
+def release_idle_italian_voice() -> bool:
+    """Free the 4080 when the clone is loaded but not speaking."""
+    return _VOICE.release_if_idle()
+
+
 def synthesize_scenes(
     scenes: Sequence[dict],
     output_dir: str,
@@ -323,8 +535,8 @@ def synthesize_scenes(
     on_progress: Optional[Callable[[str], None]] = None,
     voice_run: Optional[VoiceRun] = None,
 ) -> Dict[int, float]:
-    """Write scene_NNN.mp3 and timings.yaml. One model load for the pending scenes."""
-    gpu = validate_request()
+    """Write scene_NNN.mp3 and timings.yaml. The clone stays loaded between paragraphs."""
+    gpu = _VOICE.prepare()
     if voice_run is not None and voice_run.cancelled():
         raise VoiceCancelled("Voice cancelled.")
 
@@ -382,7 +594,6 @@ def synthesize_scenes(
         f"Speaking Italian on {gpu_label(gpu)} "
         f"(VoxCPM2, cfg {CFG_VALUE}, {STEPS} steps, seed {SEED})."
     )
-    release_comfy_memory()
 
     wav_for: Dict[int, str] = {}
     job_scenes = []
@@ -407,42 +618,24 @@ def synthesize_scenes(
         "lang": "it",
         "scenes": job_scenes,
     }
-    descriptor, job_path = tempfile.mkstemp(suffix=".json", prefix="vid-vox-")
-    os.close(descriptor)
-    err_descriptor, err_path = tempfile.mkstemp(suffix=".log", prefix="vid-vox-")
-    os.close(err_descriptor)
-    try:
-        with open(job_path, "w", encoding="utf-8") as handle:
-            json.dump(job, handle, ensure_ascii=False)
-        _speak_job(
-            job_path,
-            err_path,
-            voice_env(str(gpu["uuid"])),
-            wav_for,
-            tokens,
-            output_dir,
-            timings,
-            timings_path,
-            manifest,
-            manifest_path,
-            rate,
-            on_progress=_report,
-            voice_run=voice_run,
-        )
-    finally:
-        for path in (job_path, err_path):
-            if os.path.exists(path):
-                try:
-                    os.remove(path)
-                except OSError:
-                    pass
+    _speak_job(
+        job,
+        wav_for,
+        tokens,
+        output_dir,
+        timings,
+        timings_path,
+        manifest,
+        manifest_path,
+        rate,
+        on_progress=_report,
+        voice_run=voice_run,
+    )
     return timings
 
 
 def _speak_job(
-    job_path: str,
-    err_path: str,
-    env: dict,
+    job: dict,
     wav_for: Dict[int, str],
     tokens: Dict[int, str],
     output_dir: str,
@@ -454,69 +647,30 @@ def _speak_job(
     on_progress: Callable[[str], None],
     voice_run: Optional[VoiceRun],
 ) -> None:
-    creationflags = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
-    error_line = ""
-    with open(err_path, "w", encoding="utf-8") as err_handle:
-        process = subprocess.Popen(
-            [str(VOICE_PYTHON), str(worker_script()), job_path],
-            stdout=subprocess.PIPE,
-            stderr=err_handle,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            env=env,
-            creationflags=creationflags,
+    def _on_line(text: str) -> None:
+        if text.startswith("SPEAK "):
+            parts = text.split()
+            if len(parts) >= 2:
+                on_progress(f"Speaking paragraph {parts[1]}…")
+            return
+        if not text.startswith("PROGRESS "):
+            return
+        parts = text.split()
+        if len(parts) < 4:
+            return
+        try:
+            index = int(parts[1])
+            total = int(parts[2])
+            scene_id = int(parts[3])
+        except ValueError:
+            return
+        _commit_scene(
+            scene_id, wav_for, tokens, output_dir, timings, timings_path,
+            manifest, manifest_path, rate,
         )
-        if voice_run is not None:
-            voice_run.bind(process)
-        assert process.stdout is not None
-        try:
-            for line in process.stdout:
-                if voice_run is not None and voice_run.cancelled():
-                    if process.poll() is None:
-                        process.kill()
-                    break
-                text = line.strip()
-                if not text:
-                    continue
-                if text.startswith("ERROR "):
-                    error_line = text[6:].strip()
-                    on_progress(error_line)
-                    continue
-                if not text.startswith("PROGRESS "):
-                    continue
-                parts = text.split()
-                if len(parts) < 4:
-                    continue
-                try:
-                    index = int(parts[1])
-                    total = int(parts[2])
-                    scene_id = int(parts[3])
-                except ValueError:
-                    continue
-                _commit_scene(
-                    scene_id, wav_for, tokens, output_dir, timings, timings_path,
-                    manifest, manifest_path, rate,
-                )
-                on_progress(f"Spoke scene {scene_id} ({index}/{total})")
-        except Exception:
-            if process.poll() is None:
-                process.kill()
-            process.wait()
-            raise
-        return_code = process.wait()
+        on_progress(f"Spoke scene {scene_id} ({index}/{total})")
 
-    if voice_run is not None and voice_run.cancelled():
-        raise VoiceCancelled("Voice cancelled.")
-    if return_code != 0:
-        tail = ""
-        try:
-            with open(err_path, "r", encoding="utf-8", errors="replace") as handle:
-                tail = handle.read()[-2000:].strip()
-        except OSError:
-            tail = ""
-        message = error_line or tail or f"Voice process failed ({return_code})."
-        raise RuntimeError(message)
+    _VOICE.speak(job, on_progress, _on_line, voice_run)
 
 
 def _commit_scene(

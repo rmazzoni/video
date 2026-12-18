@@ -117,40 +117,21 @@ def _require_4080() -> str:
     return name
 
 
-def main() -> None:
-    if len(sys.argv) != 2:
-        _fail("Voice worker expects one job json path.")
-    try:
-        with open(sys.argv[1], "r", encoding="utf-8") as handle:
-            job = json.load(handle)
-    except (OSError, json.JSONDecodeError) as exc:
-        _fail(f"Could not read the voice job: {exc}")
-
+def _load_model(job: dict):
     if str(job.get("lang") or "it") != "it":
         _fail("This voice speaks Italian.")
-
-    _register_cuda_dlls()
-    device_name = _require_4080()
-    print(f"Rendering on {device_name}", file=sys.stderr, flush=True)
-
-    import numpy as np
-    import soundfile as sf
-    import torch
     try:
-        from frontend import normalize
         from voxcpm import VoxCPM
     except Exception as exc:
         _fail(f"Could not import the voice stack: {exc}")
-
     ref_audio = str(job.get("ref_audio") or "")
     ref_text = str(job.get("ref_text") or "").strip()
     if not ref_audio or not os.path.isfile(ref_audio):
         _fail(f"Reference clip not found: {ref_audio}")
     if not ref_text:
         _fail("The reference transcript is empty.")
-
     try:
-        model = VoxCPM.from_pretrained(
+        return VoxCPM.from_pretrained(
             str(job["model"]),
             load_denoiser=False,
             optimize=False,
@@ -166,6 +147,17 @@ def main() -> None:
             )
         _fail(f"Could not load the Italian voice: {exc}")
 
+
+def _speak_loaded(model, job: dict) -> None:
+    import numpy as np
+    import soundfile as sf
+    try:
+        from frontend import normalize
+    except Exception as exc:
+        _fail(f"Could not import the voice stack: {exc}")
+
+    ref_audio = str(job.get("ref_audio") or "")
+    ref_text = str(job.get("ref_text") or "").strip()
     sample_rate = int(model.tts_model.sample_rate)
     cfg = float(job.get("cfg", 2.1))
     steps = int(job.get("steps", 16))
@@ -184,6 +176,7 @@ def main() -> None:
         chunks = chunk_narration(spoken)
         if not chunks:
             _fail(f"Scene {scene_id} has nothing to speak after normalization.")
+        print(f"SPEAK {scene_id}", flush=True)
         pieces = []
         try:
             for chunk_index, (text, pause) in enumerate(chunks):
@@ -214,10 +207,67 @@ def main() -> None:
         sf.write(str(scene["wav"]), np.concatenate(pieces), sample_rate, subtype="PCM_16")
         print(f"PROGRESS {index} {total} {scene_id}", flush=True)
 
-    del model
-    if torch.cuda.is_available():
-        torch.cuda.empty_cache()
+
+def _read_job_file(path: str) -> dict:
+    try:
+        with open(path, "r", encoding="utf-8") as handle:
+            job = json.load(handle)
+    except (OSError, json.JSONDecodeError) as exc:
+        _fail(f"Could not read the voice job: {exc}")
+    if not isinstance(job, dict):
+        _fail("The voice job is not a JSON object.")
+    return job
+
+
+def main() -> None:
+    """Speak one job file, then unload. Used when nothing is kept warm."""
+    if len(sys.argv) != 2:
+        _fail("Voice worker expects one job json path.")
+    job = _read_job_file(sys.argv[1])
+    _register_cuda_dlls()
+    device_name = _require_4080()
+    print(f"Rendering on {device_name}", file=sys.stderr, flush=True)
+    import torch
+    model = _load_model(job)
+    try:
+        _speak_loaded(model, job)
+    finally:
+        del model
+        if torch.cuda.is_available():
+            torch.cuda.empty_cache()
+
+
+def serve() -> None:
+    """Load the clone once and speak each JSON job from stdin."""
+    _register_cuda_dlls()
+    device_name = _require_4080()
+    print(f"Rendering on {device_name}", file=sys.stderr, flush=True)
+    model = None
+    while True:
+        line = sys.stdin.readline()
+        if not line:
+            return
+        try:
+            job = json.loads(line)
+        except json.JSONDecodeError as exc:
+            _fail(f"Could not read the voice job: {exc}")
+        if not isinstance(job, dict):
+            _fail("The voice job is not a JSON object.")
+        command = str(job.get("cmd") or "speak")
+        if command == "quit":
+            return
+        if command == "load":
+            model = _load_model(job)
+            print("READY", flush=True)
+            continue
+        if model is None:
+            _fail("The Italian voice is not loaded.")
+        _speak_loaded(model, job)
+        print("JOB DONE", flush=True)
 
 
 if __name__ == "__main__":
-    main()
+    if len(sys.argv) == 2 and sys.argv[1] == "--serve":
+        serve()
+    else:
+        main()

@@ -10,11 +10,13 @@ import math
 import os
 import re
 import subprocess
+import sys
 import tempfile
+import threading
 from pathlib import Path
 
 import yaml
-from PyQt6.QtCore import QEvent, QObject, Qt, QThread, QTimer, QUrl, pyqtSignal
+from PyQt6.QtCore import QEvent, QObject, QSize, Qt, QThread, QTimer, QUrl, pyqtSignal
 from PyQt6.QtGui import (
     QColor,
     QKeySequence,
@@ -32,8 +34,12 @@ from PyQt6.QtWidgets import (
     QDoubleSpinBox,
     QFileDialog,
     QHBoxLayout,
+    QInputDialog,
     QLabel,
     QLineEdit,
+    QListWidget,
+    QListWidgetItem,
+    QMenu,
     QMessageBox,
     QPlainTextEdit,
     QProgressBar,
@@ -41,20 +47,34 @@ from PyQt6.QtWidgets import (
     QScrollArea,
     QSizePolicy,
     QSlider,
+    QSplitter,
     QVBoxLayout,
     QWidget,
 )
 
 from narration.qwen_voice import VoiceCancelled, VoiceRun, synthesize_scenes, validate_request
+from narration.voxcpm_voice import (
+    italian_voice_running,
+    shutdown_italian_voice,
+    warm_italian_voice,
+)
 from narration.tts_engine import apply_tts_fixups
 from sleepy.chapter import normalize_language
 from video.ken_burns_generator import OPTIMAL_SHOT_SECONDS, required_shot_count
 
 _GPU_OWNER = "clone-voice"
 
-_NOT_DUBBED = ("#0e2a3d", "#5BB4D8")
-_TO_REDUB = ("#3d3000", "#F8B23D")
-_DUBBED = ("#0d2e14", "#4CAF50")
+# Filled paragraph mark: blue missing, green current, orange text changed.
+_STATUS_FILL = {
+    "not_dubbed": "#3B82F6",
+    "to_redub": "#F59E0B",
+    "dubbed": "#22C55E",
+}
+_STATUS_TIP = {
+    "not_dubbed": "Not dubbed",
+    "to_redub": "The text changed after this paragraph was dubbed",
+    "dubbed": "Dubbed and up to date",
+}
 _BTN_COLORS = {
     "none": ("#555555", "#444444"),
     "all_stale": ("#c0392b", "#a93226"),
@@ -238,6 +258,86 @@ def _yaml_entry(existing: dict, scene_id: int) -> dict:
     return entry if isinstance(entry, dict) else {}
 
 
+def paragraph_dub_state(
+    *,
+    has_audio: bool,
+    text: str,
+    spoken: str | None,
+    has_record: bool,
+    voice_ok: bool = True,
+    edited: bool = False,
+) -> str:
+    """Blue when there is no audio, green when it matches, orange when it does not.
+
+    ``spoken`` is the paragraph text last sent to the voice. A record without
+    that field is an older save: the paragraph stays green until it is edited.
+    Audio with no record at all is stale, because the file is not tied to this text.
+    """
+    if not has_audio:
+        return "not_dubbed"
+    if not voice_ok:
+        return "to_redub"
+    if spoken is not None:
+        return "to_redub" if text.strip() != str(spoken).strip() else "dubbed"
+    if edited or not has_record:
+        return "to_redub"
+    return "dubbed"
+
+
+def chapter_mark(states: list) -> tuple:
+    """One mark for a chapter: orange wins, then blue, then a green check."""
+    if not states:
+        return "–", "#8E8B90"
+    if any(state == "to_redub" for state in states):
+        return "●", "#F59E0B"
+    if any(state == "not_dubbed" for state in states):
+        return "●", "#3B82F6"
+    return "✓", "#22C55E"
+
+
+def assign_chapters(scene_ids, stored) -> list:
+    """Put every scene in one chapter, keeping a saved split when the ids still exist.
+
+    Scene ids that are no longer in the episode are dropped. Ids that are not
+    listed yet are added to the last chapter. With no saved split, every
+    paragraph starts in Chapter 1.
+    """
+    ids = []
+    known = set()
+    for raw in scene_ids or []:
+        try:
+            scene_id = int(raw)
+        except (TypeError, ValueError):
+            continue
+        if scene_id not in known:
+            ids.append(scene_id)
+            known.add(scene_id)
+    if not isinstance(stored, list) or not stored:
+        return [{"title": "Chapter 1", "scene_ids": list(ids)}]
+    chapters = []
+    used = set()
+    for row in stored:
+        if not isinstance(row, dict):
+            continue
+        title = str(row.get("title") or "").strip() or f"Chapter {len(chapters) + 1}"
+        kept = []
+        for raw in row.get("scene_ids") or []:
+            try:
+                scene_id = int(raw)
+            except (TypeError, ValueError):
+                continue
+            if scene_id in known and scene_id not in used:
+                kept.append(scene_id)
+                used.add(scene_id)
+        chapters.append({"title": title, "scene_ids": kept})
+    if not chapters:
+        return [{"title": "Chapter 1", "scene_ids": list(ids)}]
+    missing = [scene_id for scene_id in ids if scene_id not in used]
+    if missing:
+        chapters[-1]["scene_ids"].extend(missing)
+    return chapters
+
+
 class _DubWorker(QObject):
     progress = pyqtSignal(str)
     scene_ready = pyqtSignal(int)
@@ -299,6 +399,9 @@ def _store_scene_timing(path: str, scene_id: int, seconds: float) -> None:
 class SleepyDubbingTab(QWidget):
     """Scene cards, the Main Dubbing commands, and the cloned voice."""
 
+    _warm_note = pyqtSignal(str)
+    _warm_failed = pyqtSignal(str)
+
     def __init__(self, host):
         super().__init__(host)
         self.host = host
@@ -311,8 +414,17 @@ class SleepyDubbingTab(QWidget):
         self._speed_labels: dict = {}
         self._duration_labels: dict = {}
         self._image_labels: dict = {}
+        self._tool_rows: dict = {}
         self._rates: dict = {}
         self._bookmarks: dict = {}
+        self._spoken: dict = {}
+        self._spoken_voice: dict = {}
+        self._has_record: dict = {}
+        self._baseline: dict = {}
+        self._chapters: list = []
+        self._chapter_index = 0
+        self._chapter_marks: list = []
+        self._refreshing_chapters = False
         self._selected_sid = None
         self._has_unsaved = False
         self._spell_lang = "it"
@@ -320,17 +432,23 @@ class SleepyDubbingTab(QWidget):
         self._synthesis_busy = False
         self._gpu_held = False
         self._play_sid = None
+        self._warm_thread: threading.Thread | None = None
         self._worker = None
         self._thread = None
         self._full_player = None
         self._find_cursor = None
         self._build()
+        self._warm_note.connect(self._status.setText)
+        self._warm_failed.connect(self._on_warm_failed)
 
     def _build(self) -> None:
         root = QVBoxLayout(self)
         root.setSpacing(4)
         bar = QHBoxLayout()
-        self._status = QLabel("Paste or upload the narration. Each paragraph becomes one scene.")
+        self._status = QLabel(
+            "Paste or upload the narration. A blank line starts a paragraph. "
+            "Split the paragraphs into chapters on the left."
+        )
         self._status.setStyleSheet("color:#8E8B90; font-size:13px;")
         bar.addWidget(self._status, 1)
 
@@ -501,16 +619,89 @@ class SleepyDubbingTab(QWidget):
         self._progress.setVisible(False)
         root.addWidget(self._progress)
 
+        side = QWidget()
+        side.setObjectName("chapterSide")
+        side.setMinimumWidth(200)
+        side.setMaximumWidth(320)
+        side_layout = QVBoxLayout(side)
+        side_layout.setContentsMargins(8, 8, 8, 8)
+        side_layout.setSpacing(6)
+        side_head = QHBoxLayout()
+        chapters_label = QLabel("Chapters")
+        chapters_label.setStyleSheet(
+            "color:#E6E1E5; font-size:16px; font-weight:bold; background:transparent; border:none;"
+        )
+        self._add_chapter_btn = QPushButton("+")
+        self._add_chapter_btn.setObjectName("addChapterButton")
+        self._add_chapter_btn.setFixedSize(28, 28)
+        self._add_chapter_btn.setToolTip(
+            "New chapter. If a later paragraph is selected, that paragraph and "
+            "the ones after it move into the new chapter."
+        )
+        self._add_chapter_btn.clicked.connect(self._prompt_new_chapter)
+        self._toolbar.append(self._add_chapter_btn)
+        side_head.addWidget(chapters_label)
+        side_head.addStretch(1)
+        side_head.addWidget(self._add_chapter_btn)
+        side_layout.addLayout(side_head)
+        self._chapter_list = QListWidget()
+        self._chapter_list.setObjectName("chapterList")
+        self._chapter_list.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self._chapter_list.setStyleSheet(
+            "QListWidget { background:#141218; color:#E6E1E5; border:none; font-size:14px; }"
+            "QListWidget::item { border-radius:6px; }"
+            "QListWidget::item:selected { background:#2A3140; }"
+            "QListWidget::item:hover { background:#221F28; }"
+        )
+        self._chapter_list.currentRowChanged.connect(self._on_chapter_row)
+        self._chapter_list.itemDoubleClicked.connect(self._rename_chapter_item)
+        self._chapter_list.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self._chapter_list.customContextMenuRequested.connect(self._chapter_menu)
+        side_layout.addWidget(self._chapter_list, 1)
+        side.setStyleSheet("QWidget#chapterSide { background:#141218; }")
+
+        right = QWidget()
+        right_layout = QVBoxLayout(right)
+        right_layout.setContentsMargins(8, 4, 4, 0)
+        right_layout.setSpacing(2)
+        self._chapter_title = QLabel("")
+        self._chapter_title.setStyleSheet(
+            "color:#E6E1E5; font-size:16px; font-weight:bold; background:transparent; border:none;"
+        )
+        self._chapter_hint = QLabel(
+            "Blue: not dubbed.    Green: up to date.    Orange: the text changed."
+        )
+        self._chapter_hint.setStyleSheet(
+            "color:#8E8B90; font-size:12px; background:transparent; border:none;"
+        )
+        self._chapter_empty = QLabel("This chapter has no paragraphs yet.")
+        self._chapter_empty.setStyleSheet(
+            "color:#8E8B90; font-size:13px; background:transparent; border:none;"
+        )
+        self._chapter_empty.setVisible(False)
+        right_layout.addWidget(self._chapter_title)
+        right_layout.addWidget(self._chapter_hint)
+        right_layout.addWidget(self._chapter_empty)
+
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
         scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self._cards_widget = QWidget()
         self._cards_layout = QVBoxLayout(self._cards_widget)
-        self._cards_layout.setSpacing(6)
+        self._cards_layout.setSpacing(10)
         self._cards_layout.addStretch(1)
         scroll.setWidget(self._cards_widget)
         self._scroll = scroll
-        root.addWidget(scroll, 1)
+        right_layout.addWidget(scroll, 1)
+
+        splitter = QSplitter()
+        splitter.setChildrenCollapsible(False)
+        splitter.addWidget(side)
+        splitter.addWidget(right)
+        splitter.setStretchFactor(0, 0)
+        splitter.setStretchFactor(1, 1)
+        splitter.setSizes([220, 860])
+        root.addWidget(splitter, 1)
         # The source line used to give this list a height-for-width. Without it,
         # the scroll area shrinks the list to the viewport and every card to 0.
         self._update_dub_btn()
@@ -555,12 +746,16 @@ class SleepyDubbingTab(QWidget):
     def note_project_changed(self) -> None:
         self._loaded_for = ""
         self._clear_cards()
-        self._status.setText("Paste or upload the narration. Each paragraph becomes one scene.")
+        self._status.setText(
+            "Paste or upload the narration. A blank line starts a paragraph. "
+            "Split the paragraphs into chapters on the left."
+        )
         self._update_dub_btn()
         self._update_save_btn()
         tabs = getattr(self.host, "inner_tabs", None)
         if tabs is not None and tabs.tabText(tabs.currentIndex()) == "Dubbing":
             self.ensure_loaded()
+            self.warm_voice()
 
     def ensure_loaded(self) -> None:
         project = self.project()
@@ -612,9 +807,20 @@ class SleepyDubbingTab(QWidget):
         self._speed_labels = {}
         self._duration_labels = {}
         self._image_labels = {}
+        self._tool_rows = {}
         self._rates = {}
         self._bookmarks = {}
+        self._spoken = {}
+        self._spoken_voice = {}
+        self._has_record = {}
+        self._baseline = {}
+        self._chapters = []
+        self._chapter_index = 0
+        self._chapter_marks = []
         self._selected_sid = None
+        self._refresh_chapter_list()
+        self._chapter_title.setText("")
+        self._chapter_empty.setVisible(False)
         self._cards_widget.setMinimumHeight(0)
 
     def _fit_cards(self) -> None:
@@ -633,7 +839,13 @@ class SleepyDubbingTab(QWidget):
         if self._cards_widget.minimumHeight() != height:
             self._cards_widget.setMinimumHeight(height)
 
-    def _populate(self, scenes: list, existing: dict = None, from_disk: bool = False) -> None:
+    def _populate(
+        self,
+        scenes: list,
+        existing: dict = None,
+        from_disk: bool = False,
+        reset_chapters: bool = False,
+    ) -> None:
         existing = existing or {}
         self._clear_cards()
         bookmark_path = self._output("dubbing_bookmark.yaml")
@@ -662,6 +874,7 @@ class SleepyDubbingTab(QWidget):
         self._update_total_duration()
         self._update_image_badges()
         self._has_unsaved = not from_disk
+        self._install_chapters(sorted(self._editors), reset=reset_chapters)
         self._update_save_btn()
         self._update_dub_btn()
         self._fit_cards()
@@ -678,14 +891,26 @@ class SleepyDubbingTab(QWidget):
             except (TypeError, ValueError):
                 pass
 
+        spoken = entry.get("spoken")
+        if isinstance(spoken, str):
+            self._spoken[scene_id] = spoken
+        voice = str(entry.get("spoken_voice") or "").strip()
+        if voice:
+            self._spoken_voice[scene_id] = voice
+        self._has_record[scene_id] = bool(entry)
+
         card = QWidget()
         card.setObjectName("dubCard")
-        layout = QVBoxLayout(card)
-        layout.setContentsMargins(10, 8, 10, 8)
-        layout.setSpacing(4)
+        row = QHBoxLayout(card)
+        row.setContentsMargins(2, 2, 8, 2)
+        row.setSpacing(10)
 
-        header = QHBoxLayout()
-        title = QLabel(f"Scene {scene_id}")
+        column = QVBoxLayout()
+        column.setSpacing(2)
+        tools = QWidget()
+        header = QHBoxLayout(tools)
+        header.setContentsMargins(0, 0, 0, 0)
+        title = QLabel(f"{scene_id:03d}")
         title.setStyleSheet("color:#96BDE2; font-weight:bold; font-size:13px; background:transparent; border:none;")
         chars = QLabel(f"{len(dubbed)} chars")
         chars.setStyleSheet("color:#8E8B90; font-size:12px; background:transparent; border:none;")
@@ -721,7 +946,9 @@ class SleepyDubbingTab(QWidget):
         preview = QPushButton("▶")
         preview.setFixedSize(28, 28)
         preview.setToolTip("Synthesise and play this segment")
-        preview.clicked.connect(lambda _checked=False, sid=scene_id: self.preview_segment(sid))
+        preview.clicked.connect(
+            lambda _checked=False, sid=scene_id: (self._select_scene(sid), self.preview_segment(sid))
+        )
         deepl = QPushButton("DeepL")
         deepl.setFixedHeight(28)
         deepl.setToolTip("Select this translation and send Ctrl+C twice to DeepL")
@@ -735,22 +962,22 @@ class SleepyDubbingTab(QWidget):
             lambda checked, sid=scene_id, button=bookmark: self._toggle_bookmark(sid, checked, button)
         )
         header.addWidget(title)
-        header.addWidget(chars, 1)
+        header.addWidget(chars)
         header.addWidget(speed)
         header.addWidget(duration)
         header.addWidget(images)
         header.addWidget(size_title)
         header.addWidget(size_slider)
         header.addWidget(size_label)
+        header.addStretch(1)
         header.addWidget(deepl)
         header.addWidget(bookmark)
-        header.addWidget(preview)
-        layout.addLayout(header)
 
         editor = QPlainTextEdit()
         editor.setPlainText(dubbed)
         editor.setPlaceholderText("Spoken line…")
-        editor.setMinimumHeight(70)
+        editor.setMinimumHeight(48)
+        self._baseline[scene_id] = editor.toPlainText().strip()
         editor.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         editor.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         editor.setCursorWidth(2)
@@ -760,7 +987,7 @@ class SleepyDubbingTab(QWidget):
             document_height = math.ceil(edit.blockBoundingGeometry(last).bottom())
             margins = edit.contentsMargins()
             chrome = margins.top() + margins.bottom() + edit.frameWidth() * 2 + 12
-            target = max(70, document_height + chrome)
+            target = max(48, document_height + chrome)
             if edit.height() != target:
                 edit.setFixedHeight(target)
             self._fit_cards()
@@ -772,10 +999,9 @@ class SleepyDubbingTab(QWidget):
         def _apply_size(size: int, edit=editor, label=size_label, resize=_resize):
             label.setText(f"{size}px")
             edit.setStyleSheet(
-                "QPlainTextEdit { background:#1D1B20; color:#E6E1E5; "
-                "border:1px solid #36343B; border-radius:2px; padding:4px; "
+                "QPlainTextEdit { background:transparent; color:#E8EEF6; "
+                "border:none; padding:0; "
                 f"font-family:'Segoe UI',sans-serif; font-size:{int(size)}px; }}"
-                "QPlainTextEdit:focus { border:1px solid #96BDE2; }"
             )
             resize(edit)
 
@@ -793,7 +1019,8 @@ class SleepyDubbingTab(QWidget):
         def _on_text(sid=scene_id, label=chars, edit=editor, resize=_resize):
             label.setText(f"{len(edit.toPlainText())} chars")
             resize(edit)
-            self._dirty[sid] = True
+            reference = self._spoken[sid] if sid in self._spoken else self._baseline.get(sid, "")
+            self._dirty[sid] = edit.toPlainText().strip() != str(reference).strip()
             self._has_unsaved = True
             self._apply_card_state(sid)
             self._update_save_btn()
@@ -810,9 +1037,15 @@ class SleepyDubbingTab(QWidget):
             lambda pos, edit=editor: self._context_menu(edit, pos)
         )
         deepl.clicked.connect(lambda _checked=False, edit=editor: self._send_to_deepl(edit))
-        layout.addWidget(editor)
+        column.addWidget(editor)
+        column.addWidget(tools)
+        self._tool_rows[scene_id] = tools
+        row.addWidget(preview, 0, Qt.AlignmentFlag.AlignTop)
+        row.addLayout(column, 1)
 
         for widget in [card, *card.findChildren(QWidget)]:
+            if widget is preview:
+                continue
             widget.setProperty("dubSceneId", scene_id)
             widget.installEventFilter(self)
 
@@ -822,6 +1055,7 @@ class SleepyDubbingTab(QWidget):
         self._speed_labels[scene_id] = speed
         self._duration_labels[scene_id] = duration
         self._image_labels[scene_id] = images
+        tools.setVisible(False)
         if self._spell_lang != "off":
             editor.blockSignals(True)
             self._highlighters[scene_id] = _SpellHighlighter(editor.document(), language=self._spell_lang)
@@ -829,6 +1063,8 @@ class SleepyDubbingTab(QWidget):
         self._dirty[scene_id] = False
         self._cards_layout.insertWidget(self._cards_layout.count() - 1, card)
         self._apply_card_state(scene_id)
+        if self._state(scene_id) == "to_redub":
+            self._dirty[scene_id] = True
 
     def eventFilter(self, watched, event):
         if event.type() == QEvent.Type.MouseButtonPress:
@@ -844,14 +1080,21 @@ class SleepyDubbingTab(QWidget):
             self._apply_card_state(previous)
         if scene_id in self._cards:
             self._apply_card_state(scene_id)
-        self._status.setText(f"Scene {scene_id} selected for playback.")
+        title = self._chapters[self._chapter_index]["title"] if self._chapters else "Paragraph"
+        self._status.setText(f"{title} · { _STATUS_TIP[self._state(scene_id)] }.")
 
     def _state(self, scene_id: int) -> str:
-        if not os.path.isfile(self._audio_path(scene_id)):
-            return "not_dubbed"
-        if self._dirty.get(scene_id, False):
-            return "to_redub"
-        return "dubbed"
+        editor = self._editors.get(scene_id)
+        text = editor.toPlainText() if editor is not None else ""
+        voice = self._spoken_voice.get(scene_id)
+        return paragraph_dub_state(
+            has_audio=os.path.isfile(self._audio_path(scene_id)),
+            text=text,
+            spoken=self._spoken.get(scene_id),
+            has_record=bool(self._has_record.get(scene_id, False)),
+            voice_ok=not voice or voice == self.voice_language(),
+            edited=bool(self._dirty.get(scene_id, False)),
+        )
 
     def _apply_card_state(self, scene_id: int) -> None:
         state = self._state(scene_id)
@@ -859,30 +1102,320 @@ class SleepyDubbingTab(QWidget):
         button = self._preview_buttons.get(scene_id)
         if card is None or button is None:
             return
-        colors = {"not_dubbed": _NOT_DUBBED, "to_redub": _TO_REDUB, "dubbed": _DUBBED}[state]
-        border = {"not_dubbed": "#36343B", "to_redub": "#F8B23D", "dubbed": "#4CAF50"}[state]
-        if scene_id == self._selected_sid:
-            border = "#96BDE2"
+        fill = "#1C2430" if scene_id == self._selected_sid else "transparent"
         card.setStyleSheet(
-            f"QWidget#dubCard {{ background:#1D1B20; border:2px solid {border}; border-radius:4px; }}"
+            f"QWidget#dubCard {{ background:{fill}; border:none; border-radius:6px; }}"
         )
-        icon = {"not_dubbed": "▶", "to_redub": "⟳", "dubbed": "▶"}[state]
-        button.setText(icon)
-        background, foreground = colors
+        color = _STATUS_FILL[state]
+        button.setText("⟳" if state == "to_redub" else "▶")
+        button.setToolTip(f"{_STATUS_TIP[state]}. Click to speak this paragraph.")
         button.setStyleSheet(
-            f"QPushButton {{ background:{background}; color:{foreground}; border:1px solid {border}; "
-            "border-radius:3px; font-size:16px; "
-            "min-width:28px; max-width:28px; min-height:28px; max-height:28px; padding:0; }}"
-            "QPushButton:hover { background:#2A282F; }"
+            f"QPushButton {{ background:{color}; color:#FFFFFF; border:none; border-radius:13px; "
+            "font-size:12px; font-weight:bold; "
+            "min-width:26px; max-width:26px; min-height:26px; max-height:26px; padding:0; }}"
+            "QPushButton:hover { border:1px solid #FFFFFF; }"
         )
+        tools = self._tool_rows.get(scene_id)
+        if tools is not None:
+            tools.setVisible(scene_id == self._selected_sid)
+        self._update_chapter_marks()
+
+    def _chapters_path(self) -> str:
+        return self._output("chapters.yaml")
+
+    def _install_chapters(self, scene_ids: list, reset: bool = False) -> None:
+        stored = None
+        path = self._chapters_path()
+        if not reset and path and os.path.isfile(path):
+            try:
+                loaded = yaml.safe_load(Path(path).read_text(encoding="utf-8")) or {}
+            except Exception:
+                loaded = {}
+            if isinstance(loaded, dict):
+                stored = loaded.get("chapters")
+        self._chapters = assign_chapters(scene_ids, None if reset else stored)
+        self._chapter_index = 0
+        self._save_chapters()
+        self._refresh_chapter_list()
+        self._show_chapter(0)
+
+    def _save_chapters(self) -> None:
+        path = self._chapters_path()
+        if not path:
+            return
+        payload = {
+            "chapters": [
+                {"title": chapter["title"], "scene_ids": list(chapter["scene_ids"])}
+                for chapter in self._chapters
+            ]
+        }
+        try:
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            Path(path).write_text(
+                yaml.safe_dump(payload, allow_unicode=True, sort_keys=False),
+                encoding="utf-8",
+            )
+        except OSError:
+            return
+
+    def _refresh_chapter_list(self) -> None:
+        if not hasattr(self, "_chapter_list"):
+            return
+        self._refreshing_chapters = True
+        self._chapter_list.blockSignals(True)
+        self._chapter_list.clear()
+        self._chapter_marks = []
+        for index, chapter in enumerate(self._chapters):
+            item = QListWidgetItem(chapter["title"])
+            item.setData(Qt.ItemDataRole.UserRole, index)
+            item.setSizeHint(QSize(180, 36))
+            self._chapter_list.addItem(item)
+            row, mark = self._chapter_row(chapter)
+            self._chapter_list.setItemWidget(item, row)
+            self._chapter_marks.append(mark)
+        if self._chapters:
+            row = max(0, min(self._chapter_index, len(self._chapters) - 1))
+            self._chapter_list.setCurrentRow(row)
+        self._chapter_list.blockSignals(False)
+        self._refreshing_chapters = False
+
+    def _chapter_row(self, chapter: dict) -> tuple:
+        row = QWidget()
+        row.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+        layout = QHBoxLayout(row)
+        layout.setContentsMargins(8, 4, 8, 4)
+        layout.setSpacing(8)
+        mark = QLabel("●")
+        mark.setFixedWidth(18)
+        mark.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+        title = QLabel(chapter["title"])
+        title.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+        title.setStyleSheet(
+            "color:#E6E1E5; background:transparent; border:none; font-size:14px;"
+        )
+        layout.addWidget(mark)
+        layout.addWidget(title, 1)
+        states = [
+            self._state(scene_id)
+            for scene_id in chapter["scene_ids"]
+            if scene_id in self._editors
+        ]
+        symbol, color = chapter_mark(states)
+        mark.setText(symbol)
+        mark.setStyleSheet(
+            f"color:{color}; background:transparent; border:none; font-size:14px;"
+        )
+        return row, mark
+
+    def _update_chapter_marks(self) -> None:
+        if len(self._chapter_marks) != len(self._chapters):
+            return
+        for index, chapter in enumerate(self._chapters):
+            mark = self._chapter_marks[index]
+            if mark is None:
+                continue
+            states = [
+                self._state(scene_id)
+                for scene_id in chapter["scene_ids"]
+                if scene_id in self._editors
+            ]
+            symbol, color = chapter_mark(states)
+            mark.setText(symbol)
+            mark.setStyleSheet(
+                f"color:{color}; background:transparent; border:none; font-size:14px;"
+            )
+
+    def _on_chapter_row(self, row: int) -> None:
+        if self._refreshing_chapters or row < 0:
+            return
+        self._show_chapter(row)
+
+    def _show_chapter(self, index: int) -> None:
+        if not self._chapters:
+            self._chapter_title.setText("")
+            self._chapter_empty.setVisible(False)
+            return
+        index = max(0, min(index, len(self._chapters) - 1))
+        self._chapter_index = index
+        visible = [
+            scene_id for scene_id in self._chapters[index]["scene_ids"]
+            if scene_id in self._cards
+        ]
+        visible_set = set(visible)
+        for scene_id in list(self._cards):
+            self._cards_layout.removeWidget(self._cards[scene_id])
+        for scene_id in visible:
+            card = self._cards[scene_id]
+            card.setVisible(True)
+            self._cards_layout.insertWidget(self._cards_layout.count() - 1, card)
+        for scene_id, card in self._cards.items():
+            if scene_id in visible_set:
+                continue
+            card.setVisible(False)
+            self._cards_layout.insertWidget(self._cards_layout.count() - 1, card)
+        self._chapter_title.setText(self._chapters[index]["title"])
+        self._chapter_empty.setVisible(not visible)
+        self._fit_cards()
+
+    def _chapter_of(self, scene_id: int) -> tuple:
+        if not self._chapters:
+            self._chapters = [{"title": "Chapter 1", "scene_ids": [scene_id]}]
+            return 0, 0
+        for index, chapter in enumerate(self._chapters):
+            try:
+                return index, chapter["scene_ids"].index(scene_id)
+            except ValueError:
+                continue
+        self._chapters[-1]["scene_ids"].append(scene_id)
+        return len(self._chapters) - 1, len(self._chapters[-1]["scene_ids"]) - 1
+
+    def _scene_order(self) -> list:
+        ordered = []
+        seen = set()
+        for chapter in self._chapters:
+            for scene_id in chapter["scene_ids"]:
+                if scene_id in self._editors and scene_id not in seen:
+                    ordered.append(scene_id)
+                    seen.add(scene_id)
+        for scene_id in sorted(self._editors):
+            if scene_id not in seen:
+                ordered.append(scene_id)
+        return ordered
+
+    def _reveal_scene(self, scene_id: int) -> None:
+        for index, chapter in enumerate(self._chapters):
+            if scene_id not in chapter["scene_ids"]:
+                continue
+            if index != self._chapter_index:
+                self._chapter_index = index
+                self._chapter_list.blockSignals(True)
+                self._chapter_list.setCurrentRow(index)
+                self._chapter_list.blockSignals(False)
+                self._show_chapter(index)
+            break
+        card = self._cards.get(scene_id)
+        if card is not None:
+            self._scroll.ensureWidgetVisible(card, 0, 40)
+
+    def _prompt_new_chapter(self) -> None:
+        if not self._editors:
+            self._status.setText("Paste or upload the narration before adding a chapter.")
+            return
+        self._split_chapter_at(self._selected_sid)
+
+    def _split_chapter_at(self, scene_id: int | None, title: str | None = None) -> None:
+        if not self._editors:
+            return
+        if title is None:
+            suggested = f"Chapter {len(self._chapters) + 1}"
+            title, accepted = QInputDialog.getText(
+                self, "New chapter", "Chapter name:", text=suggested,
+            )
+            if not accepted:
+                return
+            title = title.strip()
+            if not title:
+                return
+        else:
+            title = title.strip() or f"Chapter {len(self._chapters) + 1}"
+        if scene_id is None or scene_id not in self._editors:
+            insert = min(self._chapter_index + 1, len(self._chapters))
+            self._chapters.insert(insert, {"title": title, "scene_ids": []})
+            self._chapter_index = insert
+        else:
+            index, position = self._chapter_of(scene_id)
+            if position <= 0:
+                self._chapters.insert(index + 1, {"title": title, "scene_ids": []})
+                self._chapter_index = index + 1
+            else:
+                moving = self._chapters[index]["scene_ids"][position:]
+                self._chapters[index]["scene_ids"] = self._chapters[index]["scene_ids"][:position]
+                self._chapters.insert(index + 1, {"title": title, "scene_ids": moving})
+                self._chapter_index = index + 1
+        self._save_chapters()
+        self._refresh_chapter_list()
+        self._show_chapter(self._chapter_index)
+        if not self._chapters[self._chapter_index]["scene_ids"]:
+            self._status.setText(
+                "Empty chapter added. Select a paragraph after the first one, "
+                "then start the chapter there to move it and the following paragraphs."
+            )
+
+    def _rename_chapter_item(self, item) -> None:
+        self._rename_chapter(self._chapter_list.row(item))
+
+    def _rename_chapter(self, index: int) -> None:
+        if index < 0 or index >= len(self._chapters):
+            return
+        current = self._chapters[index]["title"]
+        title, accepted = QInputDialog.getText(
+            self, "Rename chapter", "Chapter name:", text=current,
+        )
+        if not accepted:
+            return
+        title = title.strip()
+        if not title or title == current:
+            return
+        self._chapters[index]["title"] = title
+        self._save_chapters()
+        self._refresh_chapter_list()
+        self._show_chapter(index)
+
+    def _chapter_menu(self, pos) -> None:
+        item = self._chapter_list.itemAt(pos)
+        if item is None:
+            return
+        index = self._chapter_list.row(item)
+        menu = QMenu(self)
+        rename = menu.addAction("Rename")
+        delete = menu.addAction("Delete")
+        delete.setEnabled(len(self._chapters) > 1)
+        chosen = menu.exec(self._chapter_list.mapToGlobal(pos))
+        if chosen == rename:
+            self._rename_chapter(index)
+        elif chosen == delete:
+            self._delete_chapter(index)
+
+    def _delete_chapter(self, index: int) -> None:
+        if len(self._chapters) <= 1 or index < 0 or index >= len(self._chapters):
+            return
+        victim = self._chapters[index]
+        if victim["scene_ids"]:
+            answer = QMessageBox.question(
+                self,
+                "Delete chapter",
+                f"Delete {victim['title']}? Its paragraphs move into the neighboring chapter.",
+            )
+            if answer != QMessageBox.StandardButton.Yes:
+                return
+        moving = list(victim["scene_ids"])
+        del self._chapters[index]
+        dest = index - 1 if index > 0 else 0
+        self._chapters[dest]["scene_ids"].extend(moving)
+        self._chapter_index = min(dest, len(self._chapters) - 1)
+        self._save_chapters()
+        self._refresh_chapter_list()
+        self._show_chapter(self._chapter_index)
+
+    def _move_scene(self, scene_id: int, target: int) -> None:
+        source, position = self._chapter_of(scene_id)
+        if source == target or target < 0 or target >= len(self._chapters):
+            return
+        self._chapters[source]["scene_ids"].pop(position)
+        self._chapters[target]["scene_ids"].append(scene_id)
+        self._chapter_index = target
+        self._save_chapters()
+        self._refresh_chapter_list()
+        self._show_chapter(target)
+        self._select_scene(scene_id)
 
     def _dubbing_status(self) -> str:
         if not self._editors:
             return "none"
-        missing = any(not os.path.isfile(self._audio_path(scene_id)) for scene_id in self._editors)
-        if missing:
+        states = [self._state(scene_id) for scene_id in self._editors]
+        if any(state == "not_dubbed" for state in states):
             return "all_stale"
-        if any(self._dirty.get(scene_id, False) for scene_id in self._editors):
+        if any(state == "to_redub" for state in states):
             return "stale"
         return "complete"
 
@@ -928,7 +1461,12 @@ class SleepyDubbingTab(QWidget):
             row = {"original": originals.get(scene_id, ""), "dubbed": editor.toPlainText()}
             if scene_id in self._rates:
                 row["rate_pct"] = self._rates[scene_id]
+            if scene_id in self._spoken:
+                row["spoken"] = self._spoken[scene_id]
+            if scene_id in self._spoken_voice:
+                row["spoken_voice"] = self._spoken_voice[scene_id]
             data[scene_id] = row
+            self._has_record[scene_id] = True
         try:
             os.makedirs(os.path.dirname(path), exist_ok=True)
             Path(path).write_text(
@@ -1024,7 +1562,7 @@ class SleepyDubbingTab(QWidget):
             script.blockSignals(False)
         if hasattr(self.host, "_update_counts"):
             self.host._update_counts()
-        self._populate(scenes, {}, from_disk=True)
+        self._populate(scenes, {}, from_disk=True, reset_chapters=True)
         self.save(quiet=True)
         self.host._log(f"{language} narration loaded ({len(scenes)} scene(s)).")
         self._status.setText(
@@ -1113,12 +1651,12 @@ class SleepyDubbingTab(QWidget):
             QMessageBox.warning(self, "No segments", "Load scenes first.")
             return
         if force:
-            scene_ids = sorted(self._editors)
+            scene_ids = self._scene_order()
         else:
-            scene_ids = sorted(
-                scene_id for scene_id in self._editors
-                if not os.path.isfile(self._audio_path(scene_id)) or self._dirty.get(scene_id, False)
-            )
+            scene_ids = [
+                scene_id for scene_id in self._scene_order()
+                if self._state(scene_id) != "dubbed"
+            ]
         if not scene_ids:
             self._status.setText("All segments already dubbed and up to date.")
             return
@@ -1243,7 +1781,10 @@ class SleepyDubbingTab(QWidget):
         self.host._set_busy(True)
         self._progress.setVisible(True)
         self._progress.setValue(0)
-        self._status.setText("Loading the cloned voice…")
+        if language == "Italian" and italian_voice_running():
+            self._status.setText("Speaking…")
+        else:
+            self._status.setText("Loading the cloned voice…")
         self.host._log(f"Dubbing {spoken}.")
         thread.start()
 
@@ -1262,6 +1803,12 @@ class SleepyDubbingTab(QWidget):
                 pass
 
     def _on_scene_ready(self, scene_id: int) -> None:
+        editor = self._editors.get(scene_id)
+        spoken = editor.toPlainText().strip() if editor is not None else ""
+        self._spoken[scene_id] = spoken
+        self._baseline[scene_id] = spoken
+        self._spoken_voice[scene_id] = self.voice_language()
+        self._has_record[scene_id] = True
         self._dirty[scene_id] = False
         self._rates[scene_id] = rate_percent(self._speed.value())
         self._apply_card_state(scene_id)
@@ -1274,7 +1821,8 @@ class SleepyDubbingTab(QWidget):
             button.setEnabled(True)
 
     def _on_finished(self, ok: bool, message: str) -> None:
-        if self._gpu_held:
+        # The clone stays loaded, so the card stays reserved for the next paragraph.
+        if self._gpu_held and not italian_voice_running():
             self.host.controller.release_gpu(_GPU_OWNER)
             self._gpu_held = False
         self.host._set_busy(False)
@@ -1313,8 +1861,59 @@ class SleepyDubbingTab(QWidget):
         if run is not None:
             run.stop()
 
+    def warm_voice(self) -> None:
+        """Load the clone when Dubbing is shown, so a paragraph does not load it."""
+        if "unittest" in sys.modules or os.environ.get("QT_QPA_PLATFORM") == "offscreen":
+            return
+        if self.voice_language() != "Italian":
+            return
+        if self._warm_thread is not None and self._warm_thread.is_alive():
+            return
+        if italian_voice_running():
+            if not self._gpu_held and self.host.controller.reserve_gpu(_GPU_OWNER):
+                self._gpu_held = True
+            return
+        if not self.host.controller.reserve_gpu(_GPU_OWNER):
+            return
+        self._gpu_held = True
+        self._status.setText("Loading the cloned voice…")
+        self._warm_thread = threading.Thread(target=self._run_warm, daemon=True)
+        self._warm_thread.start()
+
+    def _run_warm(self) -> None:
+        try:
+            warm_italian_voice(on_progress=self._warm_note.emit)
+        except Exception as exc:
+            self._warm_failed.emit(str(exc))
+
+    def _on_warm_failed(self, message: str) -> None:
+        if self._synthesis_busy or italian_voice_running():
+            self.host._log(str(message))
+            return
+        if self._gpu_held:
+            self.host.controller.release_gpu(_GPU_OWNER)
+            self._gpu_held = False
+        self._status.setText("The cloned voice will load when you dub a paragraph.")
+        self.host._log(str(message))
+
+    def _unload_italian_voice(self) -> None:
+        self.stop()
+        shutdown_italian_voice()
+        if self._gpu_held or not italian_voice_running():
+            controller = getattr(self.host, "controller", None)
+            if controller is not None:
+                controller.release_gpu(_GPU_OWNER)
+            self._gpu_held = False
+
+    def shutdown(self) -> None:
+        self._unload_italian_voice()
+
     def _on_voice_changed(self) -> None:
         language = self.voice_language()
+        if language != "Italian":
+            self._unload_italian_voice()
+        elif not self._synthesis_busy:
+            self.warm_voice()
         if hasattr(self.host, "_language_value") and self.host._language_value() != language:
             self.host._set_language(language)
         changed = False
@@ -1420,7 +2019,7 @@ class SleepyDubbingTab(QWidget):
         self._find_cursor = None
 
     def _editors_in_order(self):
-        return sorted(self._editors.items())
+        return [(scene_id, self._editors[scene_id]) for scene_id in self._scene_order()]
 
     def _search_flags(self):
         return 0 if self._find_case.isChecked() else re.IGNORECASE
@@ -1470,9 +2069,9 @@ class SleepyDubbingTab(QWidget):
         editor.setTextCursor(cursor)
         editor.setFocus()
         editor.ensureCursorVisible()
-        card = editor.parentWidget()
-        if card is not None:
-            self._scroll.ensureWidgetVisible(card)
+        scene_id = next((sid for sid, edit in self._editors.items() if edit is editor), None)
+        if scene_id is not None:
+            self._reveal_scene(scene_id)
 
     def replace_one(self) -> None:
         query = self._find_input.text()
@@ -1564,6 +2163,20 @@ class SleepyDubbingTab(QWidget):
             cursor.select(QTextCursor.SelectionType.WordUnderCursor)
         word = cursor.selectedText().strip()
         menu = editor.createStandardContextMenu()
+        scene_id = next((sid for sid, edit in self._editors.items() if edit is editor), None)
+        start_chapter = None
+        move_actions = []
+        if scene_id is not None and self._chapters:
+            menu.addSeparator()
+            start_chapter = menu.addAction("Start chapter here")
+            move_menu = menu.addMenu("Move to chapter")
+            current_index, _position = self._chapter_of(scene_id)
+            for index, chapter in enumerate(self._chapters):
+                if index == current_index:
+                    continue
+                move_actions.append((move_menu.addAction(chapter["title"]), index))
+            if not move_actions:
+                move_menu.setEnabled(False)
         menu.addSeparator()
         add_action = menu.addAction(f'Add "{word}" to Dictionary' if word else "Add to Dictionary")
         add_action.setEnabled(
@@ -1572,6 +2185,13 @@ class SleepyDubbingTab(QWidget):
             and word.casefold() not in _SpellHighlighter._custom_words
         )
         chosen = menu.exec(editor.viewport().mapToGlobal(pos))
+        if chosen is not None and chosen == start_chapter and scene_id is not None:
+            self._split_chapter_at(scene_id)
+            return
+        for action, index in move_actions:
+            if chosen == action:
+                self._move_scene(scene_id, index)
+                return
         if chosen != add_action:
             return
         try:
@@ -1638,20 +2258,21 @@ class SleepyDubbingTab(QWidget):
         marked = [scene_id for scene_id, active in self._bookmarks.items() if active]
         if not marked:
             return
-        card = self._cards.get(marked[0])
-        if card is not None:
-            self._scroll.ensureWidgetVisible(card)
-            self._select_scene(marked[0])
+        self._reveal_scene(marked[0])
+        self._select_scene(marked[0])
 
     def play_from_current(self) -> None:
         if not self._editors:
             return
-        scene_ids = sorted(self._editors)
-        start = self._selected_sid or scene_ids[0]
+        scene_ids = self._scene_order()
+        start = self._selected_sid if self._selected_sid in scene_ids else (scene_ids[0] if scene_ids else None)
+        if start is None:
+            return
+        start_at = scene_ids.index(start)
         queue = [
             self._audio_path(scene_id)
-            for scene_id in scene_ids
-            if scene_id >= start and os.path.isfile(self._audio_path(scene_id))
+            for scene_id in scene_ids[start_at:]
+            if os.path.isfile(self._audio_path(scene_id))
         ]
         if not queue:
             self._status.setText("No audio files found from this scene onward.")
@@ -1676,10 +2297,8 @@ class SleepyDubbingTab(QWidget):
         self._play_index = index + 1
         try:
             scene_id = int(os.path.basename(path).split("_")[1].split(".")[0])
-            card = self._cards.get(scene_id)
+            self._reveal_scene(scene_id)
             self._select_scene(scene_id)
-            if card is not None:
-                self._scroll.ensureWidgetVisible(card, 0, 12)
             self._status.setText(f"Playing scene {scene_id}  ({index + 1}/{len(queue)})")
         except Exception:
             pass

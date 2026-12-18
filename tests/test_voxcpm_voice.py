@@ -1,7 +1,6 @@
 """The Italian clone stays out of the Qt process and off the 3090."""
 
 import ast
-import io
 import json
 import os
 import sys
@@ -25,6 +24,7 @@ from narration.voxcpm_voice import (
     VOICE_PYTHON,
     rate_factor,
     select_inference_gpu,
+    shutdown_italian_voice,
     synthesize_scenes,
     text_token,
     validate_request,
@@ -66,6 +66,9 @@ class ItalianVoiceContractTests(unittest.TestCase):
         self.assertIn('device="cuda:0"', source)
         self.assertIn("4080", source)
         self.assertIn("not the 3090", source)
+        self.assertIn("--serve", source)
+        self.assertIn("JOB DONE", source)
+        self.assertLess(source.index('print(f"SPEAK'), source.index("model.generate("))
 
     def test_keeper_is_the_chosen_render(self):
         self.assertEqual(VOICE_ID, "voxcpm2-it")
@@ -137,35 +140,76 @@ class ItalianVoiceContractTests(unittest.TestCase):
     def test_job_pins_the_4080_and_returns_one_file_per_scene(self):
         launched = []
         real_popen = voice.subprocess.Popen
+        shutdown_italian_voice()
+
+        class _Lines:
+            def __init__(self):
+                self._lines = []
+                self._at = 0
+
+            def append(self, line):
+                self._lines.append(line)
+
+            def readline(self):
+                if self._at >= len(self._lines):
+                    return ""
+                line = self._lines[self._at]
+                self._at += 1
+                return line
 
         class _Process:
-            def __init__(self, args, env=None, stdout=None, **_kwargs):
+            def __init__(self, args, env=None, **_kwargs):
                 self.args = args
                 self.env = env or {}
-                with open(args[-1], encoding="utf-8") as handle:
-                    self.job = json.load(handle)
+                self.job = {}
+                self.speaks = []
+                self.alive = True
+                self.stdout = _Lines()
+                self.stderr = None
+                self.stdin = self._Input(self)
                 launched.append(self)
-                for scene in self.job["scenes"]:
-                    with wave.open(scene["wav"], "w") as wav_file:
-                        wav_file.setnchannels(1)
-                        wav_file.setsampwidth(2)
-                        wav_file.setframerate(24000)
-                        wav_file.writeframes(b"\x00\x00" * 24000)
-                total = len(self.job["scenes"])
-                lines = [
-                    f"PROGRESS {index} {total} {scene['id']}\n"
-                    for index, scene in enumerate(self.job["scenes"], start=1)
-                ]
-                self.stdout = io.StringIO("".join(lines))
+
+            class _Input:
+                def __init__(self, process):
+                    self.process = process
+
+                def write(self, text):
+                    payload = json.loads(text)
+                    command = str(payload.get("cmd") or "")
+                    if command == "load":
+                        self.process.stdout.append("READY\n")
+                    elif command == "speak":
+                        self.process.job = payload
+                        self.process.speaks.append(payload)
+                        for scene in payload["scenes"]:
+                            with wave.open(scene["wav"], "w") as wav_file:
+                                wav_file.setnchannels(1)
+                                wav_file.setsampwidth(2)
+                                wav_file.setframerate(24000)
+                                wav_file.writeframes(b"\x00\x00" * 24000)
+                        total = len(payload["scenes"])
+                        for index, scene in enumerate(payload["scenes"], start=1):
+                            self.process.stdout.append(f"SPEAK {scene['id']}\n")
+                            self.process.stdout.append(
+                                f"PROGRESS {index} {total} {scene['id']}\n"
+                            )
+                        self.process.stdout.append("JOB DONE\n")
+                    elif command == "quit":
+                        self.process.alive = False
+                    return len(text)
+
+                def flush(self):
+                    return None
 
             def poll(self):
-                return 0
+                return None if self.alive else 0
 
-            def wait(self):
+            def wait(self, timeout=None):
+                self.alive = False
                 return 0
 
             def kill(self):
-                return None
+                self.alive = False
 
         def _popen(args, **kwargs):
             command = Path(str(args[0])).name.lower()
@@ -173,43 +217,61 @@ class ItalianVoiceContractTests(unittest.TestCase):
                 return real_popen(args, **kwargs)
             return _Process(args, **kwargs)
 
+        scenes = [
+            {"id": 1, "text": "Buonasera. Questa è una prova."},
+            {"id": 2, "text": "Seconda scena."},
+        ]
         gpus = [
             {"name": "NVIDIA GeForce RTX 3090", "uuid": "GPU-3090"},
             {"name": "NVIDIA GeForce RTX 4080 SUPER", "uuid": "GPU-SUPER"},
         ]
-        with tempfile.TemporaryDirectory() as folder:
-            timings = os.path.join(folder, "timings.yaml")
-            with patch.object(voice, "query_gpus", return_value=gpus), \
-                    patch.object(voice, "release_comfy_memory"), \
-                    patch.object(voice.subprocess, "Popen", _popen):
-                durations = synthesize_scenes(
-                    [{"id": 1, "text": "Buonasera. Questa è una prova."},
-                     {"id": 2, "text": "Seconda scena."}],
-                    folder,
-                    timings,
-                    rate="+0%",
-                    replace_existing=True,
-                )
-            self.assertEqual(len(launched), 1)
-            process = launched[0]
-            self.assertEqual(process.args[0], str(VOICE_PYTHON))
-            self.assertTrue(process.args[1].endswith("voxcpm_voice_worker.py"))
-            self.assertEqual(process.env["CUDA_VISIBLE_DEVICES"], "GPU-SUPER")
-            self.assertNotIn("3090", process.env["CUDA_VISIBLE_DEVICES"])
-            self.assertEqual(process.env["CUDA_DEVICE_ORDER"], "PCI_BUS_ID")
-            self.assertEqual(process.job["cfg"], 2.1)
-            self.assertEqual(process.job["steps"], 16)
-            self.assertEqual(process.job["seed"], 1234)
-            self.assertEqual(process.job["lang"], "it")
-            self.assertTrue(process.job["lora"].endswith("step_0000100"))
-            self.assertTrue(process.job["ref_text"].startswith("Cominciamo dalla politica italiana."))
-            self.assertEqual([scene["id"] for scene in process.job["scenes"]], [1, 2])
-            self.assertTrue(os.path.isfile(os.path.join(folder, "scene_001.mp3")))
-            self.assertTrue(os.path.isfile(os.path.join(folder, "scene_002.mp3")))
-            self.assertFalse(os.path.exists(os.path.join(folder, "scene_001.vox.wav")))
-            self.assertGreater(durations[1], 0)
-            self.assertGreater(durations[2], 0)
-            self.assertEqual(set(durations), {1, 2})
+        try:
+            with tempfile.TemporaryDirectory() as folder:
+                timings = os.path.join(folder, "timings.yaml")
+                with patch.object(voice, "query_gpus", return_value=gpus), \
+                        patch.object(voice, "release_comfy_memory"), \
+                        patch.object(voice.subprocess, "Popen", _popen):
+                    durations = synthesize_scenes(
+                        scenes,
+                        folder,
+                        timings,
+                        rate="+0%",
+                        replace_existing=True,
+                    )
+                    self.assertEqual(len(launched), 1)
+                    process = launched[0]
+                    self.assertEqual(process.args[0], str(VOICE_PYTHON))
+                    self.assertTrue(process.args[1].endswith("voxcpm_voice_worker.py"))
+                    self.assertEqual(process.args[2], "--serve")
+                    self.assertEqual(process.env["CUDA_VISIBLE_DEVICES"], "GPU-SUPER")
+                    self.assertNotIn("3090", process.env["CUDA_VISIBLE_DEVICES"])
+                    self.assertEqual(process.env["CUDA_DEVICE_ORDER"], "PCI_BUS_ID")
+                    self.assertEqual(process.job["cfg"], 2.1)
+                    self.assertEqual(process.job["steps"], 16)
+                    self.assertEqual(process.job["seed"], 1234)
+                    self.assertEqual(process.job["lang"], "it")
+                    self.assertTrue(process.job["lora"].endswith("step_0000100"))
+                    self.assertTrue(
+                        process.job["ref_text"].startswith("Cominciamo dalla politica italiana.")
+                    )
+                    self.assertEqual([scene["id"] for scene in process.job["scenes"]], [1, 2])
+                    self.assertTrue(os.path.isfile(os.path.join(folder, "scene_001.mp3")))
+                    self.assertTrue(os.path.isfile(os.path.join(folder, "scene_002.mp3")))
+                    self.assertFalse(os.path.exists(os.path.join(folder, "scene_001.vox.wav")))
+                    self.assertGreater(durations[1], 0)
+                    self.assertGreater(durations[2], 0)
+                    self.assertEqual(set(durations), {1, 2})
+                    synthesize_scenes(
+                        scenes,
+                        folder,
+                        timings,
+                        rate="+0%",
+                        replace_existing=True,
+                    )
+                    self.assertEqual(len(launched), 1)
+                    self.assertEqual(len(process.speaks), 2)
+        finally:
+            shutdown_italian_voice()
 
 
 if __name__ == "__main__":

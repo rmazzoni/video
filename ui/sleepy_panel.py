@@ -310,8 +310,13 @@ class SleepyPanel(QWidget):
     def shutdown(self) -> None:
         self._then = []
         self._sleepy_stage = ""
+        self._dubbing.shutdown()
         self._stop_voice()
-        self._dubbing.stop()
+
+    def release_clone_voice(self) -> None:
+        """Unload the clone so Main can use the 4080 SUPER."""
+        self._dubbing.shutdown()
+        self._stop_voice()
         if self._project:
             try:
                 self._store_prompt()
@@ -1176,6 +1181,7 @@ class SleepyPanel(QWidget):
             self._refresh_lightbox()
         elif title == "Dubbing":
             self._dubbing.ensure_loaded()
+            self._dubbing.warm_voice()
 
     def _discard_still_file(self, scene_id: int, beat: int) -> None:
         """Remove the painted file for a still that left the list."""
@@ -1615,6 +1621,7 @@ class SleepyPanel(QWidget):
             from narration.voxcpm_voice import (
                 VoiceCancelled as VoxCancelled,
                 VoiceRun as VoxRun,
+                italian_voice_running,
                 synthesize_scenes as speak_italian,
                 validate_request as validate_italian,
             )
@@ -1681,7 +1688,10 @@ class SleepyPanel(QWidget):
         self._voice_worker = worker
         self._voice_thread = thread
         self._set_busy(True)
-        self._status.setText("Loading the cloned voice…")
+        if italian and italian_voice_running():
+            self._status.setText("Speaking…")
+        else:
+            self._status.setText("Loading the cloned voice…")
         self._log(f"Speaking {spoken}.")
         thread.start()
 
@@ -1690,7 +1700,9 @@ class SleepyPanel(QWidget):
         self._log(message)
 
     def _on_voice_finished(self, ok: bool, message: str) -> None:
-        self.controller.release_gpu(_GPU_OWNER)
+        from narration.voxcpm_voice import italian_voice_running
+        if not italian_voice_running():
+            self.controller.release_gpu(_GPU_OWNER)
         self._set_busy(False)
         self._log(message)
         if ok:
@@ -1712,6 +1724,9 @@ class SleepyPanel(QWidget):
         run = self._voice_run
         if run is not None:
             run.stop()
+        from narration.voxcpm_voice import italian_voice_running
+        if italian_voice_running():
+            return
         self.controller.release_gpu(_GPU_OWNER)
 
     def _write_selection_files(self) -> tuple:

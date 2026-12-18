@@ -877,6 +877,101 @@ class SleepyPanelTests(unittest.TestCase):
         panel.deleteLater()
         app.processEvents()
 
+    def test_dubbing_chapters_and_paragraph_status(self):
+        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+        import yaml
+        from PyQt6.QtWidgets import QApplication
+        from ui.pipeline_controller import PipelineController
+        from ui.sleepy_dubbing import assign_chapters, chapter_mark, paragraph_dub_state
+        from ui.sleepy_panel import SleepyPanel
+
+        self.assertEqual(
+            paragraph_dub_state(
+                has_audio=False, text="Ciao", spoken=None, has_record=False,
+            ),
+            "not_dubbed",
+        )
+        self.assertEqual(
+            paragraph_dub_state(
+                has_audio=True, text="Ciao", spoken="Ciao", has_record=True,
+            ),
+            "dubbed",
+        )
+        self.assertEqual(
+            paragraph_dub_state(
+                has_audio=True, text="Ciao a tutti", spoken="Ciao", has_record=True,
+            ),
+            "to_redub",
+        )
+        self.assertEqual(chapter_mark(["dubbed", "dubbed"]), ("✓", "#22C55E"))
+        self.assertEqual(chapter_mark(["dubbed", "not_dubbed"]), ("●", "#3B82F6"))
+        self.assertEqual(chapter_mark(["dubbed", "to_redub"]), ("●", "#F59E0B"))
+        chapters = assign_chapters([1, 2, 3, 4], [
+            {"title": "Opening", "scene_ids": [1, 2]},
+            {"title": "Close", "scene_ids": [9]},
+        ])
+        self.assertEqual(chapters[0]["scene_ids"], [1, 2])
+        self.assertEqual(chapters[1]["title"], "Close")
+        self.assertEqual(chapters[1]["scene_ids"], [3, 4])
+
+        app = QApplication.instance() or QApplication([])
+        panel = SleepyPanel(PipelineController())
+        dubbing = panel._dubbing
+        with tempfile.TemporaryDirectory() as folder:
+            os.makedirs(os.path.join(folder, "output"))
+            Path(os.path.join(folder, "output", "scenes.yaml")).write_text(
+                "scenes:\n"
+                "- {id: 1, text: First paragraph.}\n"
+                "- {id: 2, text: Second paragraph.}\n"
+                "- {id: 3, text: Third paragraph.}\n"
+                "- {id: 4, text: Closing paragraph.}\n",
+                encoding="utf-8",
+            )
+            panel._project = folder
+            dubbing.load_from_scenes()
+            app.processEvents()
+            self.assertEqual([chapter["title"] for chapter in dubbing._chapters], ["Chapter 1"])
+            self.assertEqual(dubbing._chapter_list.count(), 1)
+            self.assertIn("#3B82F6", dubbing._preview_buttons[1].styleSheet())
+            dubbing._split_chapter_at(3, "Chiusura")
+            app.processEvents()
+            self.assertEqual(
+                [chapter["title"] for chapter in dubbing._chapters],
+                ["Chapter 1", "Chiusura"],
+            )
+            self.assertEqual(dubbing._chapters[0]["scene_ids"], [1, 2])
+            self.assertEqual(dubbing._chapters[1]["scene_ids"], [3, 4])
+            self.assertTrue(dubbing._cards[1].isHidden())
+            self.assertFalse(dubbing._cards[3].isHidden())
+            self.assertEqual(dubbing._chapter_title.text(), "Chiusura")
+
+            audio = os.path.join(folder, "output", "audio")
+            os.makedirs(audio, exist_ok=True)
+            Path(os.path.join(audio, "scene_003.mp3")).write_bytes(b"not empty")
+            spoken = dubbing._editors[3].toPlainText().strip()
+            dubbing._spoken[3] = spoken
+            dubbing._spoken_voice[3] = "Italian"
+            dubbing._has_record[3] = True
+            dubbing._dirty[3] = False
+            dubbing._apply_card_state(3)
+            self.assertIn("#22C55E", dubbing._preview_buttons[3].styleSheet())
+            dubbing._editors[3].setPlainText(spoken + " changed")
+            app.processEvents()
+            self.assertIn("#F59E0B", dubbing._preview_buttons[3].styleSheet())
+            self.assertTrue(dubbing.save(quiet=True))
+            dubbing.load_from_scenes()
+            app.processEvents()
+            self.assertEqual(dubbing._chapters[1]["title"], "Chiusura")
+            self.assertEqual(dubbing._spoken[3], spoken)
+            self.assertIn("#F59E0B", dubbing._preview_buttons[3].styleSheet())
+            saved = yaml.safe_load(
+                Path(os.path.join(folder, "output", "dubbing.yaml")).read_text(encoding="utf-8")
+            )
+            self.assertEqual(saved[3]["spoken"], spoken)
+            self.assertNotEqual(saved[3]["dubbed"].strip(), spoken)
+        panel.deleteLater()
+        app.processEvents()
+
 
 class VoiceReferenceTests(unittest.TestCase):
     def test_each_language_keeps_its_own_clip(self):

@@ -310,6 +310,7 @@ class MainWindow(QMainWindow):
         self.mode_tabs.addTab(self.tabs, "Main")
         self.sleepy_panel = SleepyPanel(self.controller)
         self.mode_tabs.addTab(self.sleepy_panel, "Clone")
+        self.mode_tabs.currentChanged.connect(self._on_mode_changed)
         layout.addWidget(self.mode_tabs)
 
         self.setCentralWidget(central)
@@ -6989,7 +6990,7 @@ class MainWindow(QMainWindow):
         except Exception as exc:
             on_failure(str(exc))
             return False
-        if not self.controller.reserve_gpu("voxcpm-it"):
+        if not self.controller.reserve_gpu("clone-voice"):
             owner = self.controller.gpu_owner() or "a pipeline run"
             on_failure(
                 f"The 4080 SUPER is busy ({owner}). "
@@ -7039,7 +7040,9 @@ class MainWindow(QMainWindow):
             worker.progress.connect(on_progress)
 
         def _done(ok: bool, message: str) -> None:
-            self.controller.release_gpu("voxcpm-it")
+            from narration.voxcpm_voice import italian_voice_running
+            if not italian_voice_running():
+                self.controller.release_gpu("clone-voice")
             if ok:
                 on_success()
             else:
@@ -7059,7 +7062,9 @@ class MainWindow(QMainWindow):
         try:
             thread.start()
         except Exception as exc:
-            self.controller.release_gpu("voxcpm-it")
+            from narration.voxcpm_voice import italian_voice_running
+            if not italian_voice_running():
+                self.controller.release_gpu("clone-voice")
             self._vox_thread = None
             self._vox_worker = None
             self._vox_run = None
@@ -7144,7 +7149,11 @@ class MainWindow(QMainWindow):
             self._dub_status_label.setText("Italian voice failed.")
             QMessageBox.warning(self, "Italian voice", message)
 
-        self._dub_status_label.setText("Loading the Italian voice on the 4080 SUPER…")
+        from narration.voxcpm_voice import italian_voice_running
+        self._dub_status_label.setText(
+            "Speaking…" if italian_voice_running()
+            else "Loading the Italian voice on the 4080 SUPER…"
+        )
         self._start_voxcpm_job(
             scenes,
             audio_dir,
@@ -7345,6 +7354,14 @@ class MainWindow(QMainWindow):
         if not voice:
             voice = self._tts_voice_setting()
         self._set_tts_voice_combos(voice, origin=sender)
+        from narration.voxcpm_voice import is_voxcpm_voice, shutdown_italian_voice
+        if not is_voxcpm_voice(voice):
+            run = getattr(self, "_vox_run", None)
+            if run is not None:
+                run.stop()
+            shutdown_italian_voice()
+            if hasattr(self, "controller"):
+                self.controller.release_gpu("clone-voice")
         if hasattr(self, "controller") and getattr(self.controller, "config", None) is not None:
             self.controller.config["tts_voice"] = voice
         self._sync_voice_controls()
@@ -8147,6 +8164,16 @@ class MainWindow(QMainWindow):
         self._tts_preview_worker.done.connect(_on_done)
         self._tts_preview_worker.error.connect(_on_error)
         self._tts_preview_thread.start()
+
+    def _on_mode_changed(self, index: int) -> None:
+        if not hasattr(self, "sleepy_panel"):
+            return
+        if self.mode_tabs.tabText(index) == "Clone":
+            titles = self.sleepy_panel.inner_tabs
+            if titles.tabText(titles.currentIndex()) == "Dubbing":
+                self.sleepy_panel._dubbing.warm_voice()
+            return
+        self.sleepy_panel.release_clone_voice()
 
     def _relaunch(self) -> None:
         if hasattr(self, "sleepy_panel"):
