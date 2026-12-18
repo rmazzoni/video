@@ -837,6 +837,7 @@ class SleepyPanelTests(unittest.TestCase):
             "💾 Save Dubbing",
             "⏩ Dub All",
             "↻ Redub All",
+            "Redub Selected",
             "▶ Play",
             "📄 Export Word",
             "🔍 Find",
@@ -845,7 +846,13 @@ class SleepyPanelTests(unittest.TestCase):
         ):
             self.assertIn(command, labels)
         self.assertFalse(dubbing._find_panel.isVisible())
-        self.assertEqual(dubbing._speed.value(), 1.0)
+        bar_labels = [label.text() for label in dubbing.findChildren(QLabel)]
+        self.assertNotIn("Speed:", bar_labels)
+        from PyQt6.QtGui import QShortcut
+        self.assertTrue(any(
+            shortcut.key().toString() == "Ctrl+D"
+            for shortcut in dubbing.findChildren(QShortcut)
+        ))
         self.assertEqual(dubbing._voice.itemText(0), "Italian · VoxCPM2")
         self.assertEqual(dubbing._voice.itemData(0), "Italian")
         self.assertEqual(dubbing._voice.itemText(1), "English")
@@ -903,6 +910,48 @@ class SleepyPanelTests(unittest.TestCase):
             dubbing._voice.setCurrentIndex(1)
             self.assertEqual(panel._language_value(), "English")
             self.assertTrue(dubbing._dirty[1])
+        panel.deleteLater()
+        app.processEvents()
+
+    def test_redub_selected_speaks_the_current_paragraph_again(self):
+        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+        from PyQt6.QtWidgets import QApplication
+        from ui.pipeline_controller import PipelineController
+        from ui.sleepy_panel import SleepyPanel
+
+        app = QApplication.instance() or QApplication([])
+        panel = SleepyPanel(PipelineController())
+        dubbing = panel._dubbing
+        with tempfile.TemporaryDirectory() as folder:
+            audio = os.path.join(folder, "output", "audio")
+            os.makedirs(audio, exist_ok=True)
+            Path(os.path.join(folder, "output", "scenes.yaml")).write_text(
+                "scenes:\n"
+                "- {id: 1, text: Prima frase del paragrafo.}\n"
+                "- {id: 2, text: Seconda frase del paragrafo.}\n",
+                encoding="utf-8",
+            )
+            Path(os.path.join(audio, "scene_001.mp3")).write_bytes(b"spoken")
+            panel._project = folder
+            dubbing.load_from_scenes()
+            spoken = dubbing._editors[1].toPlainText().strip()
+            dubbing._spoken[1] = spoken
+            dubbing._spoken_voice[1] = "Italian"
+            dubbing._has_record[1] = True
+            dubbing._dirty[1] = False
+            dubbing._apply_card_state(1)
+            started = []
+            dubbing._start_voice = lambda scenes, replace=False: started.append((scenes, replace))
+            dubbing.preview_segment(1)
+            self.assertEqual(started, [])
+            dubbing._select_scene(1)
+            dubbing.redub_selected()
+            self.assertEqual(started, [([{"id": 1, "text": spoken}], True)])
+            app.processEvents()
+            dubbing._select_scene(2)
+            dubbing.redub_selected()
+            self.assertEqual(started[-1][0][0]["id"], 2)
+            self.assertTrue(dubbing._redub_one_btn.isEnabled())
         panel.deleteLater()
         app.processEvents()
 

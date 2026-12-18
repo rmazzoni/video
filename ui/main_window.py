@@ -352,6 +352,15 @@ class MainWindow(QMainWindow):
                 self._dub_goto_next_bookmark()
         QShortcut(QKeySequence("Ctrl+B"), self).activated.connect(_ctrl_b)
 
+        def _ctrl_d():
+            if self.mode_tabs.tabText(self.mode_tabs.currentIndex()) != "Clone":
+                return
+            titles = self.sleepy_panel.inner_tabs
+            if titles.tabText(titles.currentIndex()) != "Dubbing":
+                return
+            self.sleepy_panel._dubbing.redub_selected()
+        QShortcut(QKeySequence("Ctrl+D"), self).activated.connect(_ctrl_d)
+
         self._refresh_recent_projects(self.controller.get_recent_projects())
         self._load_settings_to_form(self.controller.load_settings())
 

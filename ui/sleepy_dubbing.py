@@ -1,7 +1,7 @@
 """Dubbing tab for a news episode.
 
 Italian speech is the VoxCPM2 clone. English uses the reference clip.
-Speed is applied to the file after the voice speaks. Edge TTS is not used.
+Edge TTS is not used.
 """
 
 from __future__ import annotations
@@ -31,7 +31,6 @@ from PyQt6.QtWidgets import (
     QComboBox,
     QDialog,
     QDialogButtonBox,
-    QDoubleSpinBox,
     QFileDialog,
     QHBoxLayout,
     QInputDialog,
@@ -534,6 +533,7 @@ class SleepyDubbingTab(QWidget):
         self._spell_lang = "it"
         self._loaded_for = ""
         self._synthesis_busy = False
+        self._redub_armed = False
         self._gpu_held = False
         self._play_sid = None
         self._warm_thread: threading.Thread | None = None
@@ -580,23 +580,17 @@ class SleepyDubbingTab(QWidget):
 
         self._redub_btn = QPushButton("↻ Redub All")
         self._redub_btn.setToolTip(
-            "Speak every scene again with the cloned voice, "
-            "even when the line has not changed (use after changing speed or language)."
+            "Speak every scene again with the cloned voice, even when the line has not changed."
         )
         self._redub_btn.clicked.connect(lambda: self.dub_all(force=True))
+
+        self._redub_one_btn = QPushButton("Redub Selected")
+        self._redub_one_btn.setToolTip("Speak the selected paragraph again  (Ctrl+D)")
+        self._redub_one_btn.clicked.connect(self.redub_selected)
 
         self._play_btn = QPushButton("▶ Play")
         self._play_btn.setToolTip("Play all dubbed audio starting from the current scene")
         self._play_btn.clicked.connect(self.play_from_current)
-
-        self._speed = QDoubleSpinBox()
-        self._speed.setRange(0.5, 2.0)
-        self._speed.setSingleStep(0.01)
-        self._speed.setDecimals(2)
-        self._speed.setValue(1.0)
-        self._speed.setSuffix("x")
-        self._speed.setFixedHeight(28)
-        self._speed.setToolTip("Narration speed applied after the clone speaks (1.0 = as spoken)")
 
         self._voice = QComboBox()
         self._voice.setFixedHeight(28)
@@ -637,7 +631,7 @@ class SleepyDubbingTab(QWidget):
 
         self._toolbar = [
             paste, upload, load, self._save_btn, self._all_btn, self._redub_btn,
-            self._play_btn, export_text, export, find, spell_it, spell_en,
+            self._redub_one_btn, self._play_btn, export_text, export, find, spell_it, spell_en,
         ]
         bar.addWidget(paste)
         bar.addWidget(upload)
@@ -645,9 +639,8 @@ class SleepyDubbingTab(QWidget):
         bar.addWidget(self._save_btn)
         bar.addWidget(self._all_btn)
         bar.addWidget(self._redub_btn)
+        bar.addWidget(self._redub_one_btn)
         bar.addWidget(self._play_btn)
-        bar.addWidget(QLabel("Speed:"))
-        bar.addWidget(self._speed)
         bar.addWidget(QLabel("Voice:"))
         bar.addWidget(self._voice)
         bar.addWidget(export_text)
@@ -713,6 +706,9 @@ class SleepyDubbingTab(QWidget):
         bookmark_shortcut = QShortcut(QKeySequence("Ctrl+B"), self)
         bookmark_shortcut.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
         bookmark_shortcut.activated.connect(self.goto_next_bookmark)
+        redub_shortcut = QShortcut(QKeySequence("Ctrl+D"), self)
+        redub_shortcut.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
+        redub_shortcut.activated.connect(self.redub_selected)
 
         self._progress = QProgressBar()
         self._progress.setRange(0, 100)
@@ -843,7 +839,6 @@ class SleepyDubbingTab(QWidget):
         self._synthesis_busy = bool(busy)
         for button in self._toolbar:
             button.setEnabled(not busy)
-        self._speed.setEnabled(not busy)
         self._voice.setEnabled(not busy)
         if not busy:
             self._update_dub_btn()
@@ -1235,6 +1230,7 @@ class SleepyDubbingTab(QWidget):
         # The tool row appears under the selected paragraph. Grow the card
         # so that row does not cover the last line of the text.
         self._fit_cards()
+        self._update_dub_btn()
 
     def _state(self, scene_id: int) -> str:
         editor = self._editors.get(scene_id)
@@ -1588,6 +1584,9 @@ class SleepyDubbingTab(QWidget):
         self._all_btn.setEnabled(enabled)
         self._all_btn.setStyleSheet(_BTN_SS.format(bg=background, hv=hover))
         self._redub_btn.setEnabled(enabled)
+        self._redub_one_btn.setEnabled(
+            self._selected_sid in self._editors and not self._synthesis_busy
+        )
 
     def _update_save_btn(self) -> None:
         if not self._editors:
@@ -1997,6 +1996,32 @@ class SleepyDubbingTab(QWidget):
         self._play_sid = None
         self._start_voice(spoken, replace=True)
 
+    def redub_selected(self) -> None:
+        """Speak the selected paragraph again, even when its audio is current."""
+        # Ctrl+D is registered on this tab and on the window. One keypress
+        # must not start two renders.
+        if self._redub_armed:
+            return
+        self._redub_armed = True
+        QTimer.singleShot(0, self._clear_redub_arm)
+        scene_id = self._selected_sid
+        if scene_id not in self._editors:
+            self._status.setText("Select a paragraph to redub.")
+            return
+        text = self._spoken_text(scene_id)
+        if not text:
+            self._status.setText(f"Paragraph {scene_id} has nothing to speak.")
+            return
+        self._play_sid = scene_id
+        button = self._preview_buttons.get(scene_id)
+        if button is not None:
+            button.setEnabled(False)
+            button.setText("…")
+        self._start_voice([{"id": scene_id, "text": text}], replace=True)
+
+    def _clear_redub_arm(self) -> None:
+        self._redub_armed = False
+
     def preview_segment(self, scene_id: int) -> None:
         text = self._spoken_text(scene_id)
         if not text:
@@ -2103,7 +2128,7 @@ class SleepyDubbingTab(QWidget):
         job["output_dir"] = layout.audio
         job["timings_path"] = os.path.join(layout.audio, "timings.yaml")
         self.host._voice_run = voice_run
-        worker = _DubWorker(job, voice_run, float(self._speed.value()), speak, cancelled)
+        worker = _DubWorker(job, voice_run, 1.0, speak, cancelled)
         thread = QThread()
         worker.moveToThread(thread)
         thread.started.connect(worker.run)
@@ -2152,7 +2177,7 @@ class SleepyDubbingTab(QWidget):
         self._has_record[scene_id] = True
         current = editor.toPlainText().strip() if editor is not None else ""
         self._dirty[scene_id] = current != spoken
-        self._rates[scene_id] = rate_percent(self._speed.value())
+        self._rates[scene_id] = 0
         self._apply_card_state(scene_id)
         self._update_segment_badges(scene_id)
         self._update_total_duration()
