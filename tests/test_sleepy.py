@@ -955,6 +955,11 @@ class SleepyPanelTests(unittest.TestCase):
             dubbing._dirty[3] = False
             dubbing._apply_card_state(3)
             self.assertIn("#22C55E", dubbing._preview_buttons[3].styleSheet())
+            started = []
+            dubbing._start_voice = lambda *args, **kwargs: started.append(True)
+            dubbing.preview_segment(3)
+            self.assertEqual(started, [])
+            self.assertIn("Playing paragraph 3", dubbing._status.text())
             dubbing._editors[3].setPlainText(spoken + " changed")
             app.processEvents()
             self.assertIn("#F59E0B", dubbing._preview_buttons[3].styleSheet())
@@ -969,6 +974,95 @@ class SleepyPanelTests(unittest.TestCase):
             )
             self.assertEqual(saved[3]["spoken"], spoken)
             self.assertNotEqual(saved[3]["dubbed"].strip(), spoken)
+            dubbing.preview_segment(3)
+            self.assertEqual(started, [True])
+        panel.deleteLater()
+        app.processEvents()
+
+    def test_paste_adds_to_the_open_chapter_only(self):
+        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+        import yaml
+        from PyQt6.QtWidgets import QApplication
+        from ui.pipeline_controller import PipelineController
+        from ui.sleepy_dubbing import place_chapter_scenes
+        from ui.sleepy_panel import SleepyPanel
+
+        chapters, scenes, removed = place_chapter_scenes(
+            [
+                {"title": "Chapter 1", "scene_ids": [1]},
+                {"title": "Chiusura", "scene_ids": []},
+            ],
+            [{"id": 1, "text": "Opening.", "caption": ""}],
+            1,
+            [{"text": "Closing line.", "caption": ""}],
+            replace=False,
+        )
+        self.assertEqual(removed, [])
+        self.assertEqual(chapters[0]["scene_ids"], [1])
+        self.assertEqual(chapters[1]["scene_ids"], [2])
+        self.assertEqual(scenes[1]["text"], "Closing line.")
+
+        app = QApplication.instance() or QApplication([])
+        panel = SleepyPanel(PipelineController())
+        dubbing = panel._dubbing
+
+        def _refuse(_title):
+            raise AssertionError("paste asked about another chapter")
+
+        dubbing._ask_chapter_paste = _refuse
+        with tempfile.TemporaryDirectory() as folder:
+            os.makedirs(os.path.join(folder, "output", "audio"), exist_ok=True)
+            Path(os.path.join(folder, "output", "scenes.yaml")).write_text(
+                "scenes:\n"
+                "- {id: 1, text: Opening paragraph.}\n"
+                "- {id: 2, text: Second paragraph.}\n",
+                encoding="utf-8",
+            )
+            Path(os.path.join(folder, "output", "audio", "scene_001.mp3")).write_bytes(b"keep")
+            panel._project = folder
+            dubbing.load_from_scenes()
+            dubbing._split_chapter_at(1, "Chiusura")
+            self.assertEqual(dubbing._chapters[1]["scene_ids"], [])
+            dubbing._import_narration(
+                "Questa è la prima frase della chiusura.\n\n"
+                "Questa è la seconda frase della chiusura."
+            )
+            self.assertEqual(dubbing._editors[1].toPlainText(), "Opening paragraph.")
+            self.assertEqual(dubbing._editors[2].toPlainText(), "Second paragraph.")
+            self.assertEqual(dubbing._chapters[0]["scene_ids"], [1, 2])
+            self.assertEqual(dubbing._chapters[1]["title"], "Chiusura")
+            self.assertEqual(dubbing._chapters[1]["scene_ids"], [3, 4])
+            self.assertEqual(
+                dubbing._editors[3].toPlainText(),
+                "Questa è la prima frase della chiusura.",
+            )
+            self.assertEqual(dubbing._chapter_title.text(), "Chiusura")
+            self.assertTrue(os.path.isfile(os.path.join(folder, "output", "audio", "scene_001.mp3")))
+
+            dubbing._ask_chapter_paste = lambda _title: "replace"
+            dubbing._show_chapter(0)
+            dubbing._import_narration("Questa è la nuova apertura del capitolo.")
+            self.assertEqual(dubbing._chapters[1]["scene_ids"], [3, 4])
+            self.assertEqual(
+                dubbing._editors[3].toPlainText(),
+                "Questa è la prima frase della chiusura.",
+            )
+            self.assertNotIn(1, dubbing._editors)
+            self.assertFalse(os.path.isfile(os.path.join(folder, "output", "audio", "scene_001.mp3")))
+            opening = [
+                scene_id for scene_id in dubbing._chapters[0]["scene_ids"]
+            ]
+            self.assertEqual(len(opening), 1)
+            self.assertEqual(
+                dubbing._editors[opening[0]].toPlainText(),
+                "Questa è la nuova apertura del capitolo.",
+            )
+            saved = yaml.safe_load(
+                Path(os.path.join(folder, "output", "scenes.yaml")).read_text(encoding="utf-8")
+            )
+            ids = [int(scene["id"]) for scene in saved["scenes"]]
+            self.assertIn(3, ids)
+            self.assertNotIn(1, ids)
         panel.deleteLater()
         app.processEvents()
 

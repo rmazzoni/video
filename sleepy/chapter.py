@@ -854,23 +854,63 @@ def publish_scenes(
     Image cues also fill empty still prompts. A prompt already stored for
     that scene is left as it was.
     """
-    language = normalize_language(language)
     scenes = split_scenes(text)
     if not scenes:
         raise ValueError(
             "No scenes were produced. Leave a blank line between paragraphs, "
             "or mark each picture with [IMG 01]."
         )
-    write_text(narration_path(project, language), text)
-    write_text(os.path.join(project, "input", "narration.txt"), text)
-    _write_yaml(scenes_path(project), {"scenes": scenes})
+    return _commit_scenes(project, language, scenes, text, stills)
+
+
+def store_scenes(
+    project: str,
+    language: str,
+    scenes: Sequence[dict],
+    stills: Sequence[dict] | None = None,
+) -> List[dict]:
+    """Write these scene ids as they are. The narration is their text, in order."""
+    cleaned = []
+    for scene in scenes or []:
+        if not isinstance(scene, dict):
+            continue
+        try:
+            scene_id = int(scene["id"])
+        except (KeyError, TypeError, ValueError):
+            continue
+        cleaned.append({
+            "id": scene_id,
+            "text": str(scene.get("text") or ""),
+            "caption": str(scene.get("caption") or ""),
+        })
+    if not cleaned:
+        raise ValueError("No scenes were produced.")
+    paragraphs = [row["text"].strip() for row in cleaned if row["text"].strip()]
+    text = "\n\n".join(paragraphs)
+    if text:
+        text += "\n"
+    return _commit_scenes(project, language, cleaned, text, stills)
+
+
+def _commit_scenes(
+    project: str,
+    language: str,
+    scenes: Sequence[dict],
+    narration_text: str,
+    stills: Sequence[dict] | None = None,
+) -> List[dict]:
+    language = normalize_language(language)
+    stored = [dict(scene) for scene in scenes]
+    write_text(narration_path(project, language), narration_text)
+    write_text(os.path.join(project, "input", "narration.txt"), narration_text)
+    _write_yaml(scenes_path(project), {"scenes": stored})
     existing = list(stills) if stills is not None else load_stills(project)
-    save_stills(project, stills_for_scenes(scenes, existing, text))
+    save_stills(project, stills_for_scenes(stored, existing, narration_text))
     settings = load_episode_settings(project)
     settings["scenes_language"] = language
     settings["language"] = language
     save_episode_settings(project, settings)
-    return scenes
+    return stored
 
 
 def load_stills(project: str) -> List[dict]:

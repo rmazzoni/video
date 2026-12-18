@@ -338,6 +338,77 @@ def assign_chapters(scene_ids, stored) -> list:
     return chapters
 
 
+def place_chapter_scenes(chapters, scenes, chapter_index, new_scenes, *, replace: bool):
+    """Add paragraphs to one chapter. Other chapters keep their scene ids.
+
+    ``replace`` removes that chapter's current paragraphs first. New ids
+    continue after the highest id already used, so existing audio files stay
+    attached to the paragraphs that were not replaced.
+    """
+    copied = []
+    for index, chapter in enumerate(chapters or []):
+        if not isinstance(chapter, dict):
+            continue
+        title = str(chapter.get("title") or "").strip() or f"Chapter {len(copied) + 1}"
+        scene_ids = []
+        for raw in chapter.get("scene_ids") or []:
+            try:
+                scene_ids.append(int(raw))
+            except (TypeError, ValueError):
+                continue
+        copied.append({"title": title, "scene_ids": scene_ids})
+    if not copied:
+        copied = [{"title": "Chapter 1", "scene_ids": []}]
+    index = max(0, min(int(chapter_index or 0), len(copied) - 1))
+    by_id = {}
+    for scene in scenes or []:
+        if not isinstance(scene, dict):
+            continue
+        try:
+            scene_id = int(scene["id"])
+        except (KeyError, TypeError, ValueError):
+            continue
+        by_id[scene_id] = {
+            "id": scene_id,
+            "text": str(scene.get("text") or ""),
+            "caption": str(scene.get("caption") or ""),
+        }
+    removed = []
+    if replace:
+        removed = list(copied[index]["scene_ids"])
+        copied[index]["scene_ids"] = []
+        for scene_id in removed:
+            by_id.pop(scene_id, None)
+    used = set(by_id)
+    next_id = max(used, default=0) + 1
+    fresh_ids = []
+    for row in new_scenes or []:
+        if not isinstance(row, dict):
+            continue
+        text = str(row.get("text") or "")
+        if not text.strip():
+            continue
+        while next_id in used:
+            next_id += 1
+        by_id[next_id] = {
+            "id": next_id,
+            "text": text,
+            "caption": str(row.get("caption") or ""),
+        }
+        fresh_ids.append(next_id)
+        used.add(next_id)
+        next_id += 1
+    copied[index]["scene_ids"].extend(fresh_ids)
+    ordered = []
+    seen = set()
+    for chapter in copied:
+        for scene_id in chapter["scene_ids"]:
+            if scene_id in by_id and scene_id not in seen:
+                ordered.append(by_id[scene_id])
+                seen.add(scene_id)
+    return copied, ordered, removed
+
+
 class _DubWorker(QObject):
     progress = pyqtSignal(str)
     scene_ready = pyqtSignal(int)
@@ -845,6 +916,7 @@ class SleepyDubbingTab(QWidget):
         existing: dict = None,
         from_disk: bool = False,
         reset_chapters: bool = False,
+        focus_chapter: int = None,
     ) -> None:
         existing = existing or {}
         self._clear_cards()
@@ -866,15 +938,25 @@ class SleepyDubbingTab(QWidget):
                 continue
             self._add_card(scene_id, str(scene.get("text") or ""), _yaml_entry(existing, scene_id))
 
-        if self._editors:
-            self._select_scene(min(self._editors))
         project = self.project()
         self._loaded_for = os.path.abspath(project) if project else ""
         self._status.setText(f"{len(self._editors)} scene(s) loaded.")
         self._update_total_duration()
         self._update_image_badges()
         self._has_unsaved = not from_disk
-        self._install_chapters(sorted(self._editors), reset=reset_chapters)
+        self._install_chapters(
+            sorted(self._editors), reset=reset_chapters, focus=focus_chapter,
+        )
+        visible = []
+        if self._chapters:
+            visible = [
+                scene_id for scene_id in self._chapters[self._chapter_index]["scene_ids"]
+                if scene_id in self._editors
+            ]
+        if visible:
+            self._select_scene(visible[0])
+        elif self._editors:
+            self._select_scene(min(self._editors))
         self._update_save_btn()
         self._update_dub_btn()
         self._fit_cards()
@@ -945,7 +1027,7 @@ class SleepyDubbingTab(QWidget):
         size_label.setStyleSheet("color:#8E8B90; font-size:12px; background:transparent; border:none;")
         preview = QPushButton("▶")
         preview.setFixedSize(28, 28)
-        preview.setToolTip("Synthesise and play this segment")
+        preview.setToolTip("Play this paragraph")
         preview.clicked.connect(
             lambda _checked=False, sid=scene_id: (self._select_scene(sid), self.preview_segment(sid))
         )
@@ -1108,7 +1190,13 @@ class SleepyDubbingTab(QWidget):
         )
         color = _STATUS_FILL[state]
         button.setText("⟳" if state == "to_redub" else "▶")
-        button.setToolTip(f"{_STATUS_TIP[state]}. Click to speak this paragraph.")
+        if state == "dubbed":
+            action = "Click to play the saved audio."
+        elif state == "to_redub":
+            action = "Click to dub this paragraph again and play it."
+        else:
+            action = "Click to dub this paragraph and play it."
+        button.setToolTip(f"{_STATUS_TIP[state]}. {action}")
         button.setStyleSheet(
             f"QPushButton {{ background:{color}; color:#FFFFFF; border:none; border-radius:13px; "
             "font-size:12px; font-weight:bold; "
@@ -1123,7 +1211,7 @@ class SleepyDubbingTab(QWidget):
     def _chapters_path(self) -> str:
         return self._output("chapters.yaml")
 
-    def _install_chapters(self, scene_ids: list, reset: bool = False) -> None:
+    def _install_chapters(self, scene_ids: list, reset: bool = False, focus: int = None) -> None:
         stored = None
         path = self._chapters_path()
         if not reset and path and os.path.isfile(path):
@@ -1134,10 +1222,13 @@ class SleepyDubbingTab(QWidget):
             if isinstance(loaded, dict):
                 stored = loaded.get("chapters")
         self._chapters = assign_chapters(scene_ids, None if reset else stored)
-        self._chapter_index = 0
+        if focus is None:
+            self._chapter_index = 0
+        else:
+            self._chapter_index = max(0, min(int(focus), len(self._chapters) - 1))
         self._save_chapters()
         self._refresh_chapter_list()
-        self._show_chapter(0)
+        self._show_chapter(self._chapter_index)
 
     def _save_chapters(self) -> None:
         path = self._chapters_path()
@@ -1336,9 +1427,9 @@ class SleepyDubbingTab(QWidget):
         self._refresh_chapter_list()
         self._show_chapter(self._chapter_index)
         if not self._chapters[self._chapter_index]["scene_ids"]:
+            title = self._chapters[self._chapter_index]["title"]
             self._status.setText(
-                "Empty chapter added. Select a paragraph after the first one, "
-                "then start the chapter there to move it and the following paragraphs."
+                f"{title} is empty. Paste or upload narration to add its paragraphs."
             )
 
     def _rename_chapter_item(self, item) -> None:
@@ -1491,7 +1582,11 @@ class SleepyDubbingTab(QWidget):
         dialog.setWindowTitle("Paste narration")
         dialog.setMinimumSize(680, 460)
         layout = QVBoxLayout(dialog)
-        note = QLabel("Each paragraph, separated by a blank line, becomes one scene.")
+        chapter = self._current_chapter_title()
+        note = QLabel(
+            f"These paragraphs go into {chapter}. "
+            "A blank line starts a paragraph. Other chapters stay as they are."
+        )
         note.setWordWrap(True)
         editor = QPlainTextEdit()
         editor.setPlaceholderText("Paste the narration here.")
@@ -1534,41 +1629,178 @@ class SleepyDubbingTab(QWidget):
             return
         self._import_narration(text)
 
+    def _current_chapter_title(self) -> str:
+        if self._chapters:
+            index = max(0, min(self._chapter_index, len(self._chapters) - 1))
+            return str(self._chapters[index]["title"] or "Chapter 1")
+        return "Chapter 1"
+
+    def _chapter_has_narration(self, index: int) -> bool:
+        if index < 0 or index >= len(self._chapters):
+            return False
+        for scene_id in self._chapters[index]["scene_ids"]:
+            editor = self._editors.get(scene_id)
+            if editor is not None and editor.toPlainText().strip():
+                return True
+        return False
+
+    def _ask_chapter_paste(self, title: str) -> str:
+        """Ask whether new paragraphs join this chapter or replace only it."""
+        box = QMessageBox(self)
+        box.setWindowTitle("Narration")
+        box.setText(
+            f"{title} already has paragraphs.\n"
+            "Add these after them, or replace only this chapter?\n"
+            "The other chapters stay as they are."
+        )
+        add = box.addButton("Add", QMessageBox.ButtonRole.AcceptRole)
+        replace = box.addButton("Replace this chapter", QMessageBox.ButtonRole.DestructiveRole)
+        box.addButton(QMessageBox.StandardButton.Cancel)
+        box.exec()
+        chosen = box.clickedButton()
+        if chosen == add:
+            return "add"
+        if chosen == replace:
+            return "replace"
+        return "cancel"
+
+    def _current_scene_rows(self) -> list:
+        captions = {}
+        for scene in getattr(self.host, "_scenes", []) or []:
+            if isinstance(scene, dict) and "id" in scene:
+                try:
+                    captions[int(scene["id"])] = str(scene.get("caption") or "")
+                except (TypeError, ValueError):
+                    continue
+        rows = []
+        for scene_id in self._scene_order():
+            editor = self._editors.get(scene_id)
+            rows.append({
+                "id": scene_id,
+                "text": editor.toPlainText() if editor is not None else "",
+                "caption": captions.get(scene_id, ""),
+            })
+        return rows
+
+    def _dubbing_snapshot(self, scene_ids) -> dict:
+        kept = set(scene_ids)
+        data = {}
+        for scene_id, editor in self._editors.items():
+            if scene_id not in kept:
+                continue
+            row = {"dubbed": editor.toPlainText()}
+            if scene_id in self._rates:
+                row["rate_pct"] = self._rates[scene_id]
+            if scene_id in self._spoken:
+                row["spoken"] = self._spoken[scene_id]
+            if scene_id in self._spoken_voice:
+                row["spoken_voice"] = self._spoken_voice[scene_id]
+            data[scene_id] = row
+        return data
+
     def _import_narration(self, text: str) -> None:
         body = str(text or "").strip()
         if not body:
             QMessageBox.warning(self, "Narration", "The narration is empty.")
             return
-        if any(editor.toPlainText().strip() for editor in self._editors.values()):
-            answer = QMessageBox.question(
-                self,
-                "Replace narration",
-                "This episode already has narration on the Dubbing tab. Replace it?",
-            )
-            if answer != QMessageBox.StandardButton.Yes:
-                return
-        from sleepy.chapter import publish_scenes
+        from sleepy.chapter import publish_scenes, split_scenes, store_scenes
         language = self.voice_language()
+        if not any(editor.toPlainText().strip() for editor in self._editors.values()):
+            try:
+                scenes = publish_scenes(self.project(), language, body)
+            except Exception as exc:
+                self.host._fail(str(exc))
+                return
+            self._show_imported(scenes, language, body, reset_chapters=True, focus=0)
+            return
         try:
-            scenes = publish_scenes(self.project(), language, body)
+            fresh = split_scenes(body)
         except Exception as exc:
             self.host._fail(str(exc))
             return
+        if not fresh:
+            self.host._fail(
+                "No scenes were produced. Leave a blank line between paragraphs."
+            )
+            return
+        index = 0
+        if self._chapters:
+            index = max(0, min(self._chapter_index, len(self._chapters) - 1))
+        title = self._current_chapter_title()
+        replace = False
+        if self._chapter_has_narration(index):
+            choice = self._ask_chapter_paste(title)
+            if choice == "cancel":
+                return
+            replace = choice == "replace"
+        chapters, scenes, removed = place_chapter_scenes(
+            self._chapters,
+            self._current_scene_rows(),
+            index,
+            fresh,
+            replace=replace,
+        )
+        kept = [scene["id"] for scene in scenes]
+        snapshot = self._dubbing_snapshot(kept)
+        try:
+            scenes = store_scenes(self.project(), language, scenes)
+        except Exception as exc:
+            self.host._fail(str(exc))
+            return
+        for scene_id in removed:
+            path = self._audio_path(scene_id)
+            if path and os.path.isfile(path):
+                try:
+                    os.remove(path)
+                except OSError:
+                    pass
+        self._chapters = chapters
+        self._chapter_index = index
+        self._save_chapters()
+        narration = "\n\n".join(
+            str(scene.get("text") or "").strip()
+            for scene in scenes
+            if str(scene.get("text") or "").strip()
+        )
+        self._show_imported(
+            scenes, language, narration, reset_chapters=False,
+            focus=index, existing=snapshot,
+        )
+        verb = "replaced" if replace else "added to"
+        self._status.setText(f"{len(fresh)} paragraph(s) {verb} {title}.")
+
+    def _show_imported(
+        self,
+        scenes: list,
+        language: str,
+        narration: str,
+        *,
+        reset_chapters: bool,
+        focus: int,
+        existing: dict = None,
+    ) -> None:
         self.host._scenes = scenes
         script = getattr(self.host, "_script", None)
         if script is not None and getattr(self.host, "_shown_language", "") == language:
             script.blockSignals(True)
-            script.setPlainText(body)
+            script.setPlainText(narration)
             script.blockSignals(False)
         if hasattr(self.host, "_update_counts"):
             self.host._update_counts()
-        self._populate(scenes, {}, from_disk=True, reset_chapters=True)
+        self._populate(
+            scenes,
+            existing or {},
+            from_disk=True,
+            reset_chapters=reset_chapters,
+            focus_chapter=focus,
+        )
         self.save(quiet=True)
         self.host._log(f"{language} narration loaded ({len(scenes)} scene(s)).")
-        self._status.setText(
-            f"{len(scenes)} scene(s) ready to edit. "
-            "Preview the voice, then export the text. Dub All writes the audio."
-        )
+        if reset_chapters:
+            self._status.setText(
+                f"{len(scenes)} scene(s) ready to edit. "
+                "Preview the voice, then export the text. Dub All writes the audio."
+            )
 
     def export_text(self) -> None:
         project = self.project()
@@ -1680,6 +1912,16 @@ class SleepyDubbingTab(QWidget):
     def preview_segment(self, scene_id: int) -> None:
         text = self._spoken_text(scene_id)
         if not text:
+            return
+        path = self._audio_path(scene_id)
+        if (
+            self._state(scene_id) == "dubbed"
+            and path
+            and os.path.isfile(path)
+            and os.path.getsize(path) > 0
+        ):
+            self._status.setText(f"Playing paragraph {scene_id}.")
+            self._play_file(path)
             return
         self._play_sid = scene_id
         button = self._preview_buttons.get(scene_id)
