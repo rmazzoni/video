@@ -592,14 +592,21 @@ class ChapterTests(unittest.TestCase):
             ["Prima riga del paragrafo che continua qui."],
         )
         html = (
-            "<html><body>"
-            "<p class=MsoNormal>Prima frase del notiziario.</p>"
-            "<p class=MsoNormal>Seconda frase del notiziario.</p>"
+            "Version:1.0\n"
+            "StartHTML:0000000100\n"
+            "<html><head><style>p.MsoNormal{margin:0}</style></head><body>"
+            "<!--StartFragment-->"
+            "<p class=MsoNormal><span lang=IT>Nel video si\n"
+            "riportano le lamentele.</span></p>\n"
+            "<p class=MsoNormal>Quindi il\n"
+            "problema non è il denaro.<br>\n"
+            "Una riga morbida.</p>"
+            "<!--EndFragment-->"
             "</body></html>"
         )
         self.assertEqual(paragraphs_from_html(html), [
-            "Prima frase del notiziario.",
-            "Seconda frase del notiziario.",
+            "Nel video si riportano le lamentele.",
+            "Quindi il problema non è il denaro. Una riga morbida.",
         ])
         script = (
             "[IMG 01] [IMMAGINE: Il fiume.]\r\n\r\n"

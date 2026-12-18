@@ -745,17 +745,40 @@ def paragraphs_from_paste(text: str) -> List[str]:
     return paragraphs
 
 
-def paragraphs_from_html(source: str) -> List[str]:
-    """Read Word's HTML clipboard. Each paragraph tag is its own paragraph."""
+def _html_fragment(source: str) -> str:
+    """The copied body. Word's clipboard header and styles stay outside it."""
     page = str(source or "")
     lowered = page.lower()
-    if "<p" not in lowered and "mso" not in lowered:
-        return []
+    start = lowered.find("<!--startfragment-->")
+    end = lowered.find("<!--endfragment-->")
+    if start >= 0 and end > start:
+        page = page[start + len("<!--StartFragment-->"):end]
+    page = re.sub(
+        r"(?im)^(Version:|StartHTML:|EndHTML:|StartFragment:|EndFragment:|SourceURL:).*$",
+        " ",
+        page,
+    )
+    page = re.sub(r"(?is)<!--.*?-->", " ", page)
     page = re.sub(r"(?is)<(script|style)\b.*?>.*?</\1>", " ", page)
-    page = re.sub(r"(?i)<br\s*/?>", "\n", page)
+    return page
+
+
+def paragraphs_from_html(source: str) -> List[str]:
+    """Read Word's HTML clipboard. Each paragraph tag is its own paragraph.
+
+    Word wraps a long paragraph across lines in the HTML. Those wraps are
+    not paragraph ends. Only a closed paragraph, heading, or list item is.
+    A soft break stays inside the paragraph.
+    """
+    page = _html_fragment(source)
+    lowered = page.lower()
+    if "<p" not in lowered and "<div" not in lowered and "<br" not in lowered:
+        return []
+    page = re.sub(r"(?i)<br\b[^>]*>", " ", page)
+    page = page.replace("\r\n", "\n").replace("\r", "\n").replace("\n", " ")
     page = re.sub(r"(?i)</p\s*>", "\n", page)
     page = re.sub(r"(?i)</h[1-6]\s*>", "\n", page)
-    page = re.sub(r"(?i)</div\s*>", "\n", page)
+    page = re.sub(r"(?i)</(?:div|li|tr)\s*>", "\n", page)
     page = re.sub(r"(?i)<[^>]+>", "", page)
     return paragraphs_from_paste(html.unescape(page))
 

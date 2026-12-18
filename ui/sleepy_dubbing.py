@@ -476,10 +476,21 @@ class _PasteNarrationEdit(QPlainTextEdit):
     """Keep each Word paragraph when the clipboard is HTML or plain text."""
 
     def insertFromMimeData(self, source) -> None:
-        html = source.html() if source is not None and source.hasHtml() else ""
-        paragraphs = paragraphs_from_html(html) if html else []
-        if not paragraphs and source is not None and source.hasText():
-            paragraphs = paragraphs_from_paste(source.text())
+        plain = []
+        html_paragraphs = []
+        if source is not None and source.hasText():
+            plain = paragraphs_from_paste(source.text())
+        if source is not None and source.hasHtml():
+            html_paragraphs = paragraphs_from_html(source.html())
+        # Word's plain text has one return per paragraph. Its HTML also
+        # wraps a paragraph across lines, so a longer HTML split is not
+        # used when the plain text already has the paragraphs.
+        if len(plain) > 1:
+            paragraphs = plain
+        elif len(html_paragraphs) > 1:
+            paragraphs = html_paragraphs
+        else:
+            paragraphs = plain or html_paragraphs
         if paragraphs:
             self.insertPlainText("\n\n".join(paragraphs))
             return
