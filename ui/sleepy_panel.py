@@ -16,6 +16,7 @@ from PyQt6.QtWidgets import (
     QComboBox,
     QDialog,
     QDialogButtonBox,
+    QDoubleSpinBox,
     QFileDialog,
     QHBoxLayout,
     QLabel,
@@ -571,6 +572,48 @@ class SleepyPanel(QWidget):
         self._italian_voice_note.setWordWrap(True)
         layout.addWidget(self._italian_voice_note)
 
+        prefs = self._prefs or {}
+
+        def _bounded_float(key: str, default: float, low: float, high: float) -> float:
+            try:
+                value = float(prefs.get(key, default))
+            except (TypeError, ValueError):
+                value = float(default)
+            return min(high, max(low, value))
+
+        def _pref_int(key: str, default: int) -> int:
+            try:
+                return int(prefs.get(key, default))
+            except (TypeError, ValueError):
+                return int(default)
+
+        render = QHBoxLayout()
+        render.addWidget(QLabel("Guidance:"))
+        self._vox_guidance = QDoubleSpinBox()
+        self._vox_guidance.setRange(1.0, 3.5)
+        self._vox_guidance.setSingleStep(0.1)
+        self._vox_guidance.setDecimals(1)
+        self._vox_guidance.setFixedHeight(28)
+        self._vox_guidance.setToolTip("Guidance (cfg) for every Italian paragraph")
+        self._vox_guidance.blockSignals(True)
+        self._vox_guidance.setValue(_bounded_float("vox_cfg", 2.0, 1.0, 3.5))
+        self._vox_guidance.blockSignals(False)
+        self._vox_guidance.valueChanged.connect(self._on_vox_render_changed)
+        render.addWidget(self._vox_guidance)
+        render.addWidget(QLabel("Steps:"))
+        self._vox_steps = QSpinBox()
+        self._vox_steps.setRange(5, 30)
+        self._vox_steps.setSingleStep(1)
+        self._vox_steps.setFixedHeight(28)
+        self._vox_steps.setToolTip("Diffusion steps for every Italian paragraph")
+        self._vox_steps.blockSignals(True)
+        self._vox_steps.setValue(min(30, max(5, _pref_int("vox_steps", 15))))
+        self._vox_steps.blockSignals(False)
+        self._vox_steps.valueChanged.connect(self._on_vox_render_changed)
+        render.addWidget(self._vox_steps)
+        render.addStretch(1)
+        layout.addLayout(render)
+
         self._qwen_box = QWidget()
         qwen_layout = QVBoxLayout(self._qwen_box)
         qwen_layout.setContentsMargins(0, 0, 0, 0)
@@ -739,6 +782,9 @@ class SleepyPanel(QWidget):
         self._qwen_box.setVisible(not italian)
         if hasattr(self, "_speak_button"):
             self._speak_button.setText("Speak Italian" if italian else "Speak English")
+
+    def _on_vox_render_changed(self, *_args) -> None:
+        self._save_voice_prefs()
 
     def _save_voice_prefs(self) -> None:
         self._capture_voice_reference()

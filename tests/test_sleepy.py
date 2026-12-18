@@ -848,16 +848,23 @@ class SleepyPanelTests(unittest.TestCase):
         self.assertFalse(dubbing._find_panel.isVisible())
         bar_labels = [label.text() for label in dubbing.findChildren(QLabel)]
         self.assertNotIn("Speed:", bar_labels)
-        self.assertIn("Guidance:", bar_labels)
-        self.assertIn("Steps:", bar_labels)
-        self.assertEqual(dubbing._guidance.minimum(), 1.0)
-        self.assertEqual(dubbing._guidance.maximum(), 3.5)
-        self.assertAlmostEqual(dubbing._guidance.singleStep(), 0.1)
-        self.assertAlmostEqual(dubbing._guidance.value(), float(panel._prefs["vox_cfg"]))
-        self.assertEqual(dubbing._steps.minimum(), 5)
-        self.assertEqual(dubbing._steps.maximum(), 30)
-        self.assertEqual(dubbing._steps.singleStep(), 1)
-        self.assertEqual(dubbing._steps.value(), int(panel._prefs["vox_steps"]))
+        self.assertNotIn("Guidance:", bar_labels)
+        self.assertNotIn("Steps:", bar_labels)
+        voice_page = panel.inner_tabs.widget(panel.inner_tabs.count() - 1)
+        for index in range(panel.inner_tabs.count()):
+            if panel.inner_tabs.tabText(index) == "Voice":
+                voice_page = panel.inner_tabs.widget(index)
+        voice_labels = [label.text() for label in voice_page.findChildren(QLabel)]
+        self.assertIn("Guidance:", voice_labels)
+        self.assertIn("Steps:", voice_labels)
+        self.assertEqual(panel._vox_guidance.minimum(), 1.0)
+        self.assertEqual(panel._vox_guidance.maximum(), 3.5)
+        self.assertAlmostEqual(panel._vox_guidance.singleStep(), 0.1)
+        self.assertAlmostEqual(panel._vox_guidance.value(), float(panel._prefs["vox_cfg"]))
+        self.assertEqual(panel._vox_steps.minimum(), 5)
+        self.assertEqual(panel._vox_steps.maximum(), 30)
+        self.assertEqual(panel._vox_steps.singleStep(), 1)
+        self.assertEqual(panel._vox_steps.value(), int(panel._prefs["vox_steps"]))
         self.assertEqual(dubbing._chunk_words, int(panel._prefs["vox_max_words"]))
         self.assertEqual(dubbing._clause_pause_ms, int(panel._prefs["vox_clause_pause_ms"]))
         self.assertEqual(dubbing._sentence_pause_ms, int(panel._prefs["vox_sentence_pause_ms"]))
@@ -1003,8 +1010,8 @@ class SleepyPanelTests(unittest.TestCase):
                 {"id": 2, "text": second},
             ])
             self.assertEqual([row["seed"] for row in prepared], [111, 222])
-            self.assertEqual(dubbing._italian_job_settings()["cfg"], float(dubbing._guidance.value()))
-            self.assertEqual(dubbing._italian_job_settings()["steps"], int(dubbing._steps.value()))
+            self.assertEqual(dubbing._italian_job_settings()["cfg"], float(panel._vox_guidance.value()))
+            self.assertEqual(dubbing._italian_job_settings()["steps"], int(panel._vox_steps.value()))
             self.assertEqual(
                 dubbing._italian_job_settings()["max_words_per_chunk"],
                 dubbing._chunk_words,

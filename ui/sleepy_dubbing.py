@@ -32,7 +32,6 @@ from PyQt6.QtWidgets import (
     QComboBox,
     QDialog,
     QDialogButtonBox,
-    QDoubleSpinBox,
     QFileDialog,
     QHBoxLayout,
     QInputDialog,
@@ -48,7 +47,6 @@ from PyQt6.QtWidgets import (
     QScrollArea,
     QSizePolicy,
     QSlider,
-    QSpinBox,
     QSplitter,
     QVBoxLayout,
     QWidget,
@@ -609,13 +607,6 @@ class SleepyDubbingTab(QWidget):
 
         prefs = getattr(self.host, "_prefs", None) or {}
 
-        def _bounded_float(key: str, default: float, low: float, high: float) -> float:
-            try:
-                value = float(prefs.get(key, default))
-            except (TypeError, ValueError):
-                value = float(default)
-            return min(high, max(low, value))
-
         def _pref_int(key: str, default: int) -> int:
             try:
                 return int(prefs.get(key, default))
@@ -625,27 +616,6 @@ class SleepyDubbingTab(QWidget):
         self._chunk_words = _pref_int("vox_max_words", 28)
         self._clause_pause_ms = _pref_int("vox_clause_pause_ms", 60)
         self._sentence_pause_ms = _pref_int("vox_sentence_pause_ms", 280)
-
-        self._guidance = QDoubleSpinBox()
-        self._guidance.setRange(1.0, 3.5)
-        self._guidance.setSingleStep(0.1)
-        self._guidance.setDecimals(1)
-        self._guidance.setFixedHeight(28)
-        self._guidance.setToolTip("Guidance (cfg) for every paragraph")
-        self._guidance.blockSignals(True)
-        self._guidance.setValue(_bounded_float("vox_cfg", 2.0, 1.0, 3.5))
-        self._guidance.blockSignals(False)
-        self._guidance.valueChanged.connect(self._persist_render_prefs)
-
-        self._steps = QSpinBox()
-        self._steps.setRange(5, 30)
-        self._steps.setSingleStep(1)
-        self._steps.setFixedHeight(28)
-        self._steps.setToolTip("Diffusion steps for every paragraph")
-        self._steps.blockSignals(True)
-        self._steps.setValue(min(30, max(5, _pref_int("vox_steps", 15))))
-        self._steps.blockSignals(False)
-        self._steps.valueChanged.connect(self._persist_render_prefs)
 
         export_text = QPushButton("Export text")
         export_text.setToolTip("Save the edited narration as a .txt file in the project output folder")
@@ -688,10 +658,6 @@ class SleepyDubbingTab(QWidget):
         bar.addWidget(self._play_btn)
         bar.addWidget(QLabel("Voice:"))
         bar.addWidget(self._voice)
-        bar.addWidget(QLabel("Guidance:"))
-        bar.addWidget(self._guidance)
-        bar.addWidget(QLabel("Steps:"))
-        bar.addWidget(self._steps)
         bar.addWidget(export_text)
         bar.addWidget(export)
         bar.addWidget(find)
@@ -889,8 +855,12 @@ class SleepyDubbingTab(QWidget):
         for button in self._toolbar:
             button.setEnabled(not busy)
         self._voice.setEnabled(not busy)
-        self._guidance.setEnabled(not busy)
-        self._steps.setEnabled(not busy)
+        guidance = getattr(self.host, "_vox_guidance", None)
+        steps = getattr(self.host, "_vox_steps", None)
+        if guidance is not None:
+            guidance.setEnabled(not busy)
+        if steps is not None:
+            steps.setEnabled(not busy)
         for button in self._regen_buttons.values():
             button.setEnabled(not busy)
         if not busy:
@@ -2151,21 +2121,30 @@ class SleepyDubbingTab(QWidget):
         return prepared
 
     def render_prefs(self) -> dict:
+        guidance = getattr(self.host, "_vox_guidance", None)
+        steps = getattr(self.host, "_vox_steps", None)
+        stored = getattr(self.host, "_prefs", None) or {}
+        if guidance is not None:
+            cfg = float(guidance.value())
+        else:
+            try:
+                cfg = float(stored.get("vox_cfg", 2.0))
+            except (TypeError, ValueError):
+                cfg = 2.0
+        if steps is not None:
+            step_count = int(steps.value())
+        else:
+            try:
+                step_count = int(stored.get("vox_steps", 15))
+            except (TypeError, ValueError):
+                step_count = 15
         return {
-            "vox_cfg": float(self._guidance.value()),
-            "vox_steps": int(self._steps.value()),
+            "vox_cfg": cfg,
+            "vox_steps": step_count,
             "vox_max_words": int(self._chunk_words),
             "vox_clause_pause_ms": int(self._clause_pause_ms),
             "vox_sentence_pause_ms": int(self._sentence_pause_ms),
         }
-
-    def _persist_render_prefs(self, *_args) -> None:
-        prefs = getattr(self.host, "_prefs", None)
-        if isinstance(prefs, dict):
-            prefs.update(self.render_prefs())
-        save = getattr(self.host, "_save_voice_prefs", None)
-        if callable(save):
-            save()
 
     def _italian_job_settings(self) -> dict:
         prefs = self.render_prefs()
