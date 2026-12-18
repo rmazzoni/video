@@ -26,6 +26,8 @@ from typing import Callable, Dict, List, Optional, Sequence
 
 import yaml
 
+from narration.text_chunker import CLAUSE_PAUSE_MS, MAX_WORDS_PER_CHUNK, SENTENCE_PAUSE_MS
+
 VOICE_ID = "voxcpm2-it"
 VOICE_LABEL = "🇮🇹 Roberto · VoxCPM2 ♂"
 PREVIEW_TEXT = "Buonasera. Questa è la voce del notiziario."
@@ -616,6 +618,9 @@ def synthesize_scenes(
         "steps": STEPS,
         "seed": SEED,
         "lang": "it",
+        "max_words_per_chunk": MAX_WORDS_PER_CHUNK,
+        "clause_pause_ms": CLAUSE_PAUSE_MS,
+        "sentence_pause_ms": SENTENCE_PAUSE_MS,
         "scenes": job_scenes,
     }
     _speak_job(

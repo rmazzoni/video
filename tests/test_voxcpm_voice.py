@@ -29,7 +29,7 @@ from narration.voxcpm_voice import (
     text_token,
     validate_request,
 )
-from narration.voxcpm_voice_worker import CHUNK_PAUSE_S, MAX_CHUNK_CHARS, chunk_narration
+from narration.voxcpm_voice_worker import split_paragraph
 from ui.pipeline_controller import PipelineController
 
 
@@ -96,23 +96,16 @@ class ItalianVoiceContractTests(unittest.TestCase):
         self.assertNotEqual(text_token("Ciao.", "+0%"), text_token("Ciao.", "-2%"))
         self.assertNotEqual(text_token("Ciao.", "+0%"), text_token("Buonasera.", "+0%"))
 
-    def test_short_sentences_stay_together(self):
-        pieces = chunk_narration("Ciao. Come stai?")
-        self.assertEqual(pieces, [("Ciao. Come stai?", 0.0)])
+    def test_short_sentences_split_before_the_model(self):
+        pieces = split_paragraph("Ciao. Come stai?")
+        self.assertEqual(pieces, [("Ciao.", "sentence"), ("Come stai?", "end")])
 
-    def test_chunks_pause_only_between_pieces(self):
-        sentence = ("parola " * 40).strip() + "."
-        pieces = chunk_narration(sentence + " " + sentence)
-        self.assertGreaterEqual(len(pieces), 2)
-        self.assertTrue(all(len(text) <= MAX_CHUNK_CHARS for text, _pause in pieces))
-        self.assertEqual(pieces[-1][1], 0.0)
-        self.assertTrue(any(pause == CHUNK_PAUSE_S for _text, pause in pieces[:-1]))
-
-    def test_one_long_sentence_has_no_pause_inside(self):
-        sentence = ("parola " * 80).strip() + "."
-        pieces = chunk_narration(sentence)
-        self.assertGreater(len(pieces), 1)
-        self.assertTrue(all(pause == 0.0 for _text, pause in pieces))
+    def test_render_stitches_the_chunks_of_one_paragraph(self):
+        source = Path(worker.__file__).read_text(encoding="utf-8")
+        self.assertIn("split_paragraph(spoken", source)
+        self.assertIn("stitch_chunks(", source)
+        self.assertLess(source.index('print(f"SPEAK'), source.index("model.generate("))
+        self.assertIn("fixed_seed", source)
 
     def test_selects_the_4080_super_and_skips_the_3090(self):
         gpu = select_inference_gpu([

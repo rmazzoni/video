@@ -1,0 +1,160 @@
+"""Clause splits and the pauses stitched between VoxCPM2 chunks.
+
+Pytest is not installed in the VID environment. These TestCase classes
+run with unittest, and pytest collects them too.
+"""
+
+import unittest
+
+import numpy as np
+
+from narration.text_chunker import (
+    CLAUSE_PAUSE_MS,
+    MAX_WORDS_PER_CHUNK,
+    SENTENCE_PAUSE_MS,
+    pause_samples,
+    split_paragraph,
+    stitch_chunks,
+    trim_edges,
+)
+
+
+def _words(text: str) -> int:
+    return len(text.split())
+
+
+class SplitterTests(unittest.TestCase):
+    def test_short_sentences_stay_whole(self):
+        pieces = split_paragraph("Ciao. Come stai? Bene!")
+        self.assertEqual(pieces, [
+            ("Ciao.", "sentence"),
+            ("Come stai?", "sentence"),
+            ("Bene!", "end"),
+        ])
+        self.assertTrue(all(_words(text) < MAX_WORDS_PER_CHUNK for text, _kind in pieces))
+
+    def test_a_short_sentence_keeps_its_commas(self):
+        text = "Questa è una frase breve, con una virgola, e resta intera."
+        self.assertLess(_words(text), MAX_WORDS_PER_CHUNK)
+        self.assertEqual(split_paragraph(text), [(text, "end")])
+
+    def test_semicolon_and_ellipsis_are_sentence_breaks(self):
+        pieces = split_paragraph("Prima parte qui; seconda parte qui. Aspetta… poi riprende.")
+        self.assertEqual([kind for _text, kind in pieces], ["sentence", "sentence", "sentence", "end"])
+        self.assertEqual(pieces[0][0], "Prima parte qui;")
+        self.assertEqual(pieces[2][0], "Aspetta…")
+
+    def test_abbreviations_and_decimals_stay_inside_the_sentence(self):
+        names = (
+            "Il dott. Rossi ha chiamato il sig. Bianchi e l'on. Verdi "
+            "secondo l'art. 5 e il n. 3."
+        )
+        self.assertEqual(split_paragraph(names), [(names, "end")])
+        figures = "Il valore è 1.250 miliardi e sale di 0.3 punti. Poi chiude."
+        pieces = split_paragraph(figures)
+        self.assertEqual([kind for _text, kind in pieces], ["sentence", "end"])
+        self.assertIn("1.250", pieces[0][0])
+        self.assertIn("0.3", pieces[0][0])
+        self.assertNotIn("1.", pieces[0][0].split("1.250")[0])
+
+    def test_long_news_sentence_splits_on_the_colon_and_the_comma(self):
+        sentence = (
+            "Il governo ha presentato stamattina un disegno di legge sulla semplificazione "
+            "amministrativa: le opposizioni hanno chiesto più tempo al parlamento, e le "
+            "regioni hanno reagito subito perché il testo cambia i ricorsi mentre le "
+            "imprese chiedono regole più chiare per i prossimi mesi."
+        )
+        self.assertGreater(_words(sentence), 40)
+        self.assertLess(_words(sentence), 55)
+        pieces = split_paragraph(sentence)
+        kinds = [kind for _text, kind in pieces]
+        self.assertGreaterEqual(len(pieces), 2)
+        self.assertEqual(kinds[-1], "end")
+        self.assertIn("clause", kinds)
+        self.assertTrue(any(text.rstrip().endswith(":") for text, _kind in pieces))
+        self.assertTrue(any(text.rstrip().endswith(",") for text, kind in pieces if kind == "clause"))
+        for text, _kind in pieces:
+            count = _words(text)
+            self.assertGreaterEqual(count, 5, text)
+            self.assertLessEqual(count, MAX_WORDS_PER_CHUNK, text)
+        self.assertEqual(" ".join(text for text, _kind in pieces), sentence)
+
+    def test_a_comma_before_a_conjunction_wins_when_both_are_central(self):
+        sentence = (
+            " ".join(["alfa"] * 10)
+            + ", "
+            + " ".join(["beta"] * 10)
+            + ", e "
+            + " ".join(["gamma"] * 10)
+            + "."
+        )
+        pieces = split_paragraph(sentence)
+        self.assertEqual(pieces[0][1], "clause")
+        self.assertTrue(pieces[0][0].endswith("beta,"))
+        self.assertTrue(pieces[1][0].startswith("e "))
+        self.assertTrue(all(_words(text) >= 5 for text, _kind in pieces))
+
+    def test_a_bare_conjunction_splits_when_there_is_no_comma(self):
+        sentence = " ".join(["alfa"] * 15) + " ma " + " ".join(["beta"] * 15) + "."
+        pieces = split_paragraph(sentence)
+        self.assertEqual(len(pieces), 2)
+        self.assertEqual(pieces[0], (" ".join(["alfa"] * 15), "clause"))
+        self.assertEqual(pieces[1][0], "ma " + " ".join(["beta"] * 15) + ".")
+        self.assertEqual(pieces[1][1], "end")
+
+    def test_a_long_span_without_punctuation_splits_on_a_word(self):
+        sentence = " ".join(["parola"] * 34) + "."
+        pieces = split_paragraph(sentence)
+        self.assertEqual(len(pieces), 2)
+        self.assertEqual(pieces[0][1], "clause")
+        self.assertEqual(pieces[1][1], "end")
+        self.assertGreaterEqual(_words(pieces[0][0]), 5)
+        self.assertGreaterEqual(_words(pieces[1][0]), 5)
+        self.assertLess(_words(pieces[0][0]), 30)
+
+    def test_twenty_six_words_without_punctuation_stay_together(self):
+        sentence = " ".join(["parola"] * 26) + "."
+        self.assertGreater(_words(sentence), MAX_WORDS_PER_CHUNK)
+        self.assertEqual(split_paragraph(sentence), [(sentence, "end")])
+
+    def test_an_early_comma_does_not_leave_an_orphan(self):
+        sentence = "Uno, " + " ".join(["parola"] * 32) + "."
+        pieces = split_paragraph(sentence)
+        self.assertGreater(len(pieces), 1)
+        self.assertTrue(all(_words(text) >= 5 for text, _kind in pieces))
+        self.assertFalse(pieces[0][0] == "Uno,")
+
+
+class StitchTests(unittest.TestCase):
+    def test_clause_and_sentence_pauses_at_48k(self):
+        rate = 48000
+        clause = pause_samples("clause", rate)
+        sentence = pause_samples("sentence", rate)
+        self.assertEqual(clause, int(round(rate * CLAUSE_PAUSE_MS / 1000)))
+        self.assertEqual(sentence, int(round(rate * SENTENCE_PAUSE_MS / 1000)))
+        self.assertEqual(clause, 5760)
+        self.assertEqual(sentence, 13440)
+        self.assertEqual(pause_samples("end", rate), 0)
+
+        tone_a = np.full(4800, 0.5, dtype=np.float32)
+        tone_b = np.full(2400, 0.5, dtype=np.float32)
+        joined_clause = stitch_chunks([(tone_a, "clause"), (tone_b, "end")], rate)
+        joined_sentence = stitch_chunks([(tone_a, "sentence"), (tone_b, "end")], rate)
+        self.assertEqual(joined_clause.shape[0], tone_a.size + clause + tone_b.size)
+        self.assertEqual(joined_sentence.shape[0], tone_a.size + sentence + tone_b.size)
+        self.assertTrue(np.all(joined_clause[tone_a.size:tone_a.size + clause] == 0))
+        self.assertTrue(np.all(joined_sentence[tone_a.size:tone_a.size + sentence] == 0))
+        self.assertGreater(joined_sentence.size, joined_clause.size)
+
+    def test_trim_leaves_thirty_milliseconds_of_tail(self):
+        rate = 48000
+        keep = int(round(rate * 30 / 1000))
+        body = np.full(rate // 10, 0.4, dtype=np.float32)
+        audio = np.concatenate([
+            np.zeros(int(0.2 * rate), dtype=np.float32),
+            body,
+            np.zeros(int(0.4 * rate), dtype=np.float32),
+        ])
+        trimmed = trim_edges(audio, rate)
+        self.assertEqual(trimmed.size, keep + body.size + keep)
+        self.assertTrue(np.array_equal(trimmed[keep:keep + body.size], body))
