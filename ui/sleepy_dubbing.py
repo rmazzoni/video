@@ -59,7 +59,12 @@ from narration.voxcpm_voice import (
     warm_italian_voice,
 )
 from narration.tts_engine import apply_tts_fixups
-from sleepy.chapter import normalize_language
+from sleepy.chapter import (
+    normalize_language,
+    paragraphs_from_html,
+    paragraphs_from_paste,
+    prepare_pasted_narration,
+)
 from video.ken_burns_generator import OPTIMAL_SHOT_SECONDS, required_shot_count
 
 _GPU_OWNER = "clone-voice"
@@ -467,6 +472,20 @@ def _store_scene_timing(path: str, scene_id: int, seconds: float) -> None:
     Path(path).write_text(yaml.safe_dump(data, sort_keys=True), encoding="utf-8")
 
 
+class _PasteNarrationEdit(QPlainTextEdit):
+    """Keep each Word paragraph when the clipboard is HTML or plain text."""
+
+    def insertFromMimeData(self, source) -> None:
+        html = source.html() if source is not None and source.hasHtml() else ""
+        paragraphs = paragraphs_from_html(html) if html else []
+        if not paragraphs and source is not None and source.hasText():
+            paragraphs = paragraphs_from_paste(source.text())
+        if paragraphs:
+            self.insertPlainText("\n\n".join(paragraphs))
+            return
+        super().insertFromMimeData(source)
+
+
 class SleepyDubbingTab(QWidget):
     """Scene cards, the Main Dubbing commands, and the cloned voice."""
 
@@ -524,7 +543,9 @@ class SleepyDubbingTab(QWidget):
         bar.addWidget(self._status, 1)
 
         paste = QPushButton("Paste narration")
-        paste.setToolTip("Paste the narration. A blank line separates scenes.")
+        paste.setToolTip(
+            "Paste the narration. A Word paragraph, or a blank line, becomes a scene."
+        )
         paste.clicked.connect(self.paste_narration)
 
         upload = QPushButton("Upload narration")
@@ -1585,10 +1606,11 @@ class SleepyDubbingTab(QWidget):
         chapter = self._current_chapter_title()
         note = QLabel(
             f"These paragraphs go into {chapter}. "
-            "A blank line starts a paragraph. Other chapters stay as they are."
+            "Each paragraph from Word stays a paragraph. "
+            "Other chapters stay as they are."
         )
         note.setWordWrap(True)
-        editor = QPlainTextEdit()
+        editor = _PasteNarrationEdit()
         editor.setPlaceholderText("Paste the narration here.")
         layout.addWidget(note)
         layout.addWidget(editor, 1)
@@ -1601,7 +1623,7 @@ class SleepyDubbingTab(QWidget):
         layout.addWidget(buttons)
         if dialog.exec() != QDialog.DialogCode.Accepted:
             return
-        self._import_narration(editor.toPlainText())
+        self._import_narration(editor.toPlainText(), from_paste=True)
 
     def upload_narration(self) -> None:
         if not self.host._require_project():
@@ -1698,8 +1720,12 @@ class SleepyDubbingTab(QWidget):
             data[scene_id] = row
         return data
 
-    def _import_narration(self, text: str) -> None:
-        body = str(text or "").strip()
+    def _import_narration(self, text: str, from_paste: bool = False) -> None:
+        if from_paste:
+            body, min_chars = prepare_pasted_narration(text)
+        else:
+            body = str(text or "").strip()
+            min_chars = None
         if not body:
             QMessageBox.warning(self, "Narration", "The narration is empty.")
             return
@@ -1707,14 +1733,16 @@ class SleepyDubbingTab(QWidget):
         language = self.voice_language()
         if not any(editor.toPlainText().strip() for editor in self._editors.values()):
             try:
-                scenes = publish_scenes(self.project(), language, body)
+                scenes = publish_scenes(
+                    self.project(), language, body, min_chars=min_chars,
+                )
             except Exception as exc:
                 self.host._fail(str(exc))
                 return
             self._show_imported(scenes, language, body, reset_chapters=True, focus=0)
             return
         try:
-            fresh = split_scenes(body)
+            fresh = split_scenes(body, min_chars=min_chars)
         except Exception as exc:
             self.host._fail(str(exc))
             return

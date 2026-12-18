@@ -37,7 +37,10 @@ from sleepy.chapter import (
     voice_reference,
     load_stills,
     narration_path,
+    paragraphs_from_html,
+    paragraphs_from_paste,
     parse_image_script,
+    prepare_pasted_narration,
     prompts_missing,
     publish_scenes,
     save_stills,
@@ -558,6 +561,55 @@ class ChapterTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 create_episode(folder, "Solo titoli", italian_docx=headings)
             self.assertFalse(os.path.exists(os.path.join(folder, "Solo titoli")))
+
+    def test_word_paste_keeps_a_paragraph_per_return(self):
+        pasted = (
+            "Prima frase del notiziario di oggi.\r\n"
+            "Seconda frase, ancora nello stesso blocco.\r"
+            "Terza frase dopo un solo invio.\n"
+            "\n"
+            "Quarta dopo una riga vuota."
+        )
+        text, minimum = prepare_pasted_narration(pasted)
+        scenes = split_scenes(text, min_chars=minimum)
+        self.assertEqual([scene["text"] for scene in scenes], [
+            "Prima frase del notiziario di oggi.",
+            "Seconda frase, ancora nello stesso blocco.",
+            "Terza frase dopo un solo invio.",
+            "Quarta dopo una riga vuota.",
+        ])
+        self.assertEqual(minimum, 1)
+        short, short_min = prepare_pasted_narration(
+            "Oggi.\r\nDomani il notiziario continua con la politica."
+        )
+        short_scenes = split_scenes(short, min_chars=short_min)
+        self.assertEqual([scene["text"] for scene in short_scenes], [
+            "Oggi.",
+            "Domani il notiziario continua con la politica.",
+        ])
+        self.assertEqual(
+            paragraphs_from_paste("Prima riga del paragrafo\x0bche continua qui."),
+            ["Prima riga del paragrafo che continua qui."],
+        )
+        html = (
+            "<html><body>"
+            "<p class=MsoNormal>Prima frase del notiziario.</p>"
+            "<p class=MsoNormal>Seconda frase del notiziario.</p>"
+            "</body></html>"
+        )
+        self.assertEqual(paragraphs_from_html(html), [
+            "Prima frase del notiziario.",
+            "Seconda frase del notiziario.",
+        ])
+        script = (
+            "[IMG 01] [IMMAGINE: Il fiume.]\r\n\r\n"
+            "IMG 01 — PROMPT (EN): Wide view of the river at dusk.\r\n\r\n"
+            "Buonasera, e benvenuti. Il fiume scorre piano davanti alle capanne.\r\n"
+        )
+        kept, kept_min = prepare_pasted_narration(script)
+        self.assertEqual(kept_min, 20)
+        self.assertIsNotNone(parse_image_script(kept))
+        self.assertIn("[IMG 01]", kept)
 
 
 class VoiceChunkTests(unittest.TestCase):

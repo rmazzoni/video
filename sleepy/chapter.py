@@ -5,6 +5,7 @@ Sleepy paints one HiDream still per beat and does not write Main's settings.
 
 from __future__ import annotations
 
+import html
 import os
 import re
 import shutil
@@ -726,7 +727,55 @@ def image_prompt_map(text: str) -> Dict[int, str]:
     }
 
 
-def split_scenes(text: str) -> List[dict]:
+def paragraphs_from_paste(text: str) -> List[str]:
+    """One Word paragraph per return. A blank line does not add an empty one.
+
+    Word's clipboard ends each paragraph with a carriage return. A soft
+    line break inside a paragraph is a vertical tab and stays in that
+    paragraph.
+    """
+    raw = str(text or "").replace("\xa0", " ").replace("\u2029", "\n")
+    raw = raw.replace("\u2028", "\n").replace("\x0b", " ")
+    raw = raw.replace("\r\n", "\n").replace("\r", "\n")
+    paragraphs = []
+    for line in raw.split("\n"):
+        cleaned = " ".join(line.split())
+        if cleaned:
+            paragraphs.append(cleaned)
+    return paragraphs
+
+
+def paragraphs_from_html(source: str) -> List[str]:
+    """Read Word's HTML clipboard. Each paragraph tag is its own paragraph."""
+    page = str(source or "")
+    lowered = page.lower()
+    if "<p" not in lowered and "mso" not in lowered:
+        return []
+    page = re.sub(r"(?is)<(script|style)\b.*?>.*?</\1>", " ", page)
+    page = re.sub(r"(?i)<br\s*/?>", "\n", page)
+    page = re.sub(r"(?i)</p\s*>", "\n", page)
+    page = re.sub(r"(?i)</h[1-6]\s*>", "\n", page)
+    page = re.sub(r"(?i)</div\s*>", "\n", page)
+    page = re.sub(r"(?i)<[^>]+>", "", page)
+    return paragraphs_from_paste(html.unescape(page))
+
+
+def prepare_pasted_narration(text: str) -> Tuple[str, int]:
+    """Return the narration to store, and the shortest paragraph to keep.
+
+    An image script is unchanged. Any other paste keeps one scene for each
+    return, including a short paragraph. Word ends a paragraph with a
+    carriage return, so those returns are turned into line breaks before
+    the image-script check.
+    """
+    raw = str(text or "").replace("\r\n", "\n").replace("\r", "\n")
+    if parse_image_script(raw) is not None:
+        return raw.strip(), MIN_SCENE_CHARS
+    paragraphs = paragraphs_from_paste(raw)
+    return "\n\n".join(paragraphs), 1
+
+
+def split_scenes(text: str, min_chars: int | None = None) -> List[dict]:
     """Image cues become one scene each. Plain text stays one paragraph each."""
     image_scenes = parse_image_script(text)
     if image_scenes is not None:
@@ -738,7 +787,8 @@ def split_scenes(text: str) -> List[dict]:
             }
             for row in image_scenes
         ]
-    return SceneSplitter(min_sentence_length=MIN_SCENE_CHARS).split_into_scenes(
+    limit = MIN_SCENE_CHARS if min_chars is None else int(min_chars)
+    return SceneSplitter(min_sentence_length=limit).split_into_scenes(
         text or "",
         method="paragraph",
     )
@@ -848,13 +898,14 @@ def publish_scenes(
     language: str,
     text: str,
     stills: Sequence[dict] | None = None,
+    min_chars: int | None = None,
 ) -> List[dict]:
     """Write scenes from one language and mirror that text to narration.txt.
 
     Image cues also fill empty still prompts. A prompt already stored for
     that scene is left as it was.
     """
-    scenes = split_scenes(text)
+    scenes = split_scenes(text, min_chars=min_chars)
     if not scenes:
         raise ValueError(
             "No scenes were produced. Leave a blank line between paragraphs, "
