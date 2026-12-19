@@ -887,6 +887,8 @@ class SleepyPanelTests(unittest.TestCase):
             shortcut.key().toString() == "Ctrl+D"
             for shortcut in dubbing.findChildren(QShortcut)
         ))
+        main_source = (Path(__file__).resolve().parents[1] / "ui" / "main_window.py").read_text(encoding="utf-8")
+        self.assertNotIn('QKeySequence("Ctrl+D")', main_source)
         self.assertEqual(dubbing._voice.itemText(0), "Italian · VoxCPM2")
         self.assertEqual(dubbing._voice.itemData(0), "Italian")
         self.assertEqual(dubbing._voice.itemText(1), "English")
@@ -987,7 +989,79 @@ class SleepyPanelTests(unittest.TestCase):
             dubbing.redub_selected()
             self.assertEqual(started[-1][0][0]["id"], 2)
             self.assertTrue(dubbing._redub_one_btn.isEnabled())
+            app.processEvents()
+            for index in range(panel.inner_tabs.count()):
+                if panel.inner_tabs.tabText(index) == "Dubbing":
+                    panel.inner_tabs.setCurrentIndex(index)
+            panel.show()
+            dubbing._select_scene(1)
+            editor = dubbing._editors[1]
+            editor.setFocus()
+            app.processEvents()
+            from PyQt6.QtCore import Qt
+            from PyQt6.QtTest import QTest
+            QTest.keyClick(editor, Qt.Key.Key_D, Qt.KeyboardModifier.ControlModifier)
+            app.processEvents()
+            self.assertEqual(started[-1][0][0]["id"], 1)
+            self.assertTrue(started[-1][1])
         panel.deleteLater()
+        app.processEvents()
+
+    def test_pronunciation_dialog_saves_an_entry(self):
+        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+        import json
+        from PyQt6.QtWidgets import QApplication
+        from ui.sleepy_panel import _PronunciationGlossaryDialog
+
+        app = QApplication.instance() or QApplication([])
+        with tempfile.TemporaryDirectory() as folder:
+            path = os.path.join(folder, "pronunciation_glossary.json")
+            Path(path).write_text(
+                json.dumps({"BCE": "bi-ci-è"}, ensure_ascii=False, indent=2) + "\n",
+                encoding="utf-8",
+            )
+            dialog = _PronunciationGlossaryDialog(path)
+            self.assertEqual(dialog.windowTitle(), "Pronunciation glossary")
+            self.assertEqual(dialog._list.count(), 1)
+            dialog._list.setCurrentRow(0)
+            self.assertEqual(dialog._original.text(), "BCE")
+            self.assertEqual(dialog._spoken.text(), "bi-ci-è")
+            dialog._original.setText("Sree Iyer")
+            dialog._spoken.setText("Sri Aier")
+            dialog._add_entry()
+            saved = json.loads(Path(path).read_text(encoding="utf-8"))
+            self.assertEqual(list(saved), ["BCE", "Sree Iyer"])
+            self.assertEqual(saved["BCE"], "bi-ci-è")
+            self.assertEqual(saved["Sree Iyer"], "Sri Aier")
+            self.assertEqual(dialog._original.text(), "")
+            dialog._original.setText("Sree Iyer")
+            dialog._spoken.setText("Sri Aier due")
+            dialog._add_entry()
+            saved = json.loads(Path(path).read_text(encoding="utf-8"))
+            self.assertEqual(saved["Sree Iyer"], "Sri Aier due")
+            self.assertEqual(list(saved), ["BCE", "Sree Iyer"])
+            dialog._original.setText("   ")
+            dialog._spoken.setText("x")
+            dialog._add_entry()
+            saved = json.loads(Path(path).read_text(encoding="utf-8"))
+            self.assertEqual(list(saved), ["BCE", "Sree Iyer"])
+            dialog._list.setCurrentRow(1)
+            dialog._remove_entry()
+            saved = json.loads(Path(path).read_text(encoding="utf-8"))
+            self.assertEqual(saved, {"BCE": "bi-ci-è"})
+            dialog.close()
+            dialog.deleteLater()
+
+            broken = os.path.join(folder, "broken.json")
+            Path(broken).write_text("{ broken", encoding="utf-8")
+            bad = _PronunciationGlossaryDialog(broken)
+            bad._original.setText("A1")
+            bad._spoken.setText("a uno")
+            bad._add_entry()
+            self.assertEqual(Path(broken).read_text(encoding="utf-8"), "{ broken")
+            self.assertIn("not valid JSON", bad._status.text())
+            bad.close()
+            bad.deleteLater()
         app.processEvents()
 
     def test_regenerate_changes_only_that_paragraph_seed(self):

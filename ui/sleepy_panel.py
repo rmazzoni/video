@@ -7,6 +7,7 @@ Main's settings.yaml.
 
 from __future__ import annotations
 
+import json
 import os
 
 from PyQt6.QtCore import QObject, QThread, Qt, pyqtSignal
@@ -253,6 +254,163 @@ class _EpisodeIntakeDialog(QDialog):
             self._folder.text().strip(),
             DEFAULT_PROFILE_KEY,
         )
+
+
+class _PronunciationGlossaryDialog(QDialog):
+    """Original text and the spoken form. Add writes one pair into the JSON file."""
+
+    def __init__(self, path: str, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle("Pronunciation glossary")
+        self.setMinimumWidth(560)
+        self._path = path
+        self._entries = {}
+        self._writable = True
+        self.setStyleSheet(
+            "QDialog { background:#0F0D13; color:#E8E4EA; }"
+            "QLabel { color:#E8E4EA; }"
+            "QLineEdit, QListWidget { background:#1D1B20; color:#E8E4EA; "
+            "border:1px solid #3A3640; padding:4px; }"
+            "QPushButton { background:#1D1B20; color:#E8E4EA; "
+            "border:1px solid #3A3640; padding:4px 10px; }"
+            "QPushButton:hover { background:#2A282F; }"
+        )
+        layout = QVBoxLayout(self)
+        hint = QLabel(
+            "Type the original text and the pronunciation. "
+            "Add stores that pair for every Italian paragraph. Redub to hear it."
+        )
+        hint.setWordWrap(True)
+        layout.addWidget(hint)
+
+        self._list = QListWidget()
+        self._list.setMinimumHeight(220)
+        self._list.currentRowChanged.connect(self._fill_from_row)
+        layout.addWidget(self._list)
+
+        original_row = QHBoxLayout()
+        original_row.addWidget(QLabel("Original"))
+        self._original = QLineEdit()
+        self._original.setPlaceholderText("Sébastien Lecornu")
+        original_row.addWidget(self._original, 1)
+        layout.addLayout(original_row)
+
+        spoken_row = QHBoxLayout()
+        spoken_row.addWidget(QLabel("Pronunciation"))
+        self._spoken = QLineEdit()
+        self._spoken.setPlaceholderText("Sebastièn Lecornù")
+        spoken_row.addWidget(self._spoken, 1)
+        layout.addLayout(spoken_row)
+
+        buttons = QHBoxLayout()
+        add = QPushButton("Add")
+        add.clicked.connect(self._add_entry)
+        buttons.addWidget(add)
+        remove = QPushButton("Remove")
+        remove.clicked.connect(self._remove_entry)
+        buttons.addWidget(remove)
+        buttons.addStretch(1)
+        close = QPushButton("Close")
+        close.clicked.connect(self.accept)
+        buttons.addWidget(close)
+        layout.addLayout(buttons)
+
+        self._status = QLabel("")
+        self._status.setWordWrap(True)
+        layout.addWidget(self._status)
+        self._load()
+
+    def _load(self) -> None:
+        self._entries = {}
+        self._writable = True
+        if not os.path.isfile(self._path):
+            self._refill()
+            self._status.setText("The glossary file will be created when you add the first entry.")
+            return
+        try:
+            with open(self._path, encoding="utf-8") as handle:
+                data = json.loads(handle.read())
+        except json.JSONDecodeError as exc:
+            self._writable = False
+            self._status.setText(
+                "This glossary file is not valid JSON, so nothing was changed. "
+                f"Line {exc.lineno}: {exc.msg}"
+            )
+            return
+        if not isinstance(data, dict):
+            self._writable = False
+            self._status.setText(
+                "This glossary file is not a JSON object, so nothing was changed."
+            )
+            return
+        for key, value in data.items():
+            original = str(key).strip()
+            spoken = str(value).strip()
+            if original and spoken:
+                self._entries[original] = spoken
+        self._refill()
+
+    def _refill(self) -> None:
+        self._list.blockSignals(True)
+        self._list.clear()
+        for original, spoken in self._entries.items():
+            self._list.addItem(f"{original}  →  {spoken}")
+        self._list.blockSignals(False)
+
+    def _fill_from_row(self, row: int) -> None:
+        keys = list(self._entries)
+        if row < 0 or row >= len(keys):
+            return
+        original = keys[row]
+        self._original.setText(original)
+        self._spoken.setText(self._entries[original])
+
+    def _add_entry(self) -> None:
+        if not self._writable:
+            return
+        original = self._original.text().strip()
+        spoken = self._spoken.text().strip()
+        if not original or not spoken:
+            self._status.setText("Type the original and the pronunciation.")
+            return
+        updating = original in self._entries
+        self._entries[original] = spoken
+        self._write()
+        self._refill()
+        keys = list(self._entries)
+        self._list.blockSignals(True)
+        self._list.setCurrentRow(keys.index(original))
+        self._list.blockSignals(False)
+        if updating:
+            self._status.setText(f"Updated {original}. Redub a paragraph to hear it.")
+        else:
+            self._status.setText(f"Added {original}. Redub a paragraph to hear it.")
+        self._original.clear()
+        self._spoken.clear()
+        self._original.setFocus()
+
+    def _remove_entry(self) -> None:
+        if not self._writable:
+            return
+        original = self._original.text().strip()
+        if not original:
+            row = self._list.currentRow()
+            keys = list(self._entries)
+            if 0 <= row < len(keys):
+                original = keys[row]
+        if original not in self._entries:
+            self._status.setText("Choose an entry to remove.")
+            return
+        del self._entries[original]
+        self._write()
+        self._refill()
+        self._original.clear()
+        self._spoken.clear()
+        self._status.setText(f"Removed {original}.")
+
+    def _write(self) -> None:
+        with open(self._path, "w", encoding="utf-8", newline="\n") as handle:
+            handle.write(json.dumps(self._entries, ensure_ascii=False, indent=2) + "\n")
 
 
 class SleepyPanel(QWidget):
@@ -648,9 +806,8 @@ class SleepyPanel(QWidget):
         glossary_row = QHBoxLayout()
         self._glossary_button = QPushButton("Pronunciation glossary")
         self._glossary_button.setToolTip(
-            "Spoken Italian for acronyms and foreign names, one JSON file "
-            "for every paragraph. Add a line such as "
-            "\"Sébastien Lecornu\": \"Sebastièn Lecornù\", save, then redub."
+            "Open a window to add an original and its pronunciation. "
+            "The pair is saved for every Italian paragraph. Redub to hear it."
         )
         self._glossary_button.clicked.connect(self._open_pronunciation_glossary)
         glossary_row.addWidget(self._glossary_button)
@@ -830,12 +987,7 @@ class SleepyPanel(QWidget):
         from narration.voxcpm_voice import VOICE_SCRIPTS
 
         path = os.path.join(str(VOICE_SCRIPTS), "pronunciation_glossary.json")
-        if not os.path.isfile(path):
-            self._fail(
-                "The pronunciation glossary is not there yet.\n" + path
-            )
-            return
-        os.startfile(path)
+        _PronunciationGlossaryDialog(path, self).exec()
 
     def _on_vox_render_changed(self, *_args) -> None:
         self._save_voice_prefs()

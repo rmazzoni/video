@@ -2055,8 +2055,8 @@ class SleepyDubbingTab(QWidget):
 
     def redub_selected(self) -> None:
         """Speak the selected paragraph again, even when its audio is current."""
-        # Ctrl+D is registered on this tab and on the window. One keypress
-        # must not start two renders.
+        # Ctrl+D lives only on this tab. A second window shortcut makes Qt
+        # treat the key as ambiguous, and the press never reaches here.
         if self._redub_armed:
             return
         self._redub_armed = True
