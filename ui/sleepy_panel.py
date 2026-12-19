@@ -784,6 +784,21 @@ class SleepyPanel(QWidget):
         self._vox_pause.blockSignals(False)
         self._vox_pause.valueChanged.connect(self._on_vox_render_changed)
         render.addWidget(self._vox_pause)
+        render.addWidget(QLabel("Words per chunk:"))
+        self._vox_max_words = QSpinBox()
+        # A split keeps at least 5 words on each side, so 10 is the smallest useful cap.
+        self._vox_max_words.setRange(10, 80)
+        self._vox_max_words.setSingleStep(1)
+        self._vox_max_words.setFixedHeight(28)
+        self._vox_max_words.setToolTip(
+            "A long Italian sentence is split when it has more than this many words. "
+            "Redub a paragraph to hear the new split."
+        )
+        self._vox_max_words.blockSignals(True)
+        self._vox_max_words.setValue(min(80, max(10, _pref_int("vox_max_words", 34))))
+        self._vox_max_words.blockSignals(False)
+        self._vox_max_words.valueChanged.connect(self._on_vox_render_changed)
+        render.addWidget(self._vox_max_words)
         render.addStretch(1)
         layout.addLayout(render)
 

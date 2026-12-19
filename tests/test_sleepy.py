@@ -875,6 +875,11 @@ class SleepyPanelTests(unittest.TestCase):
         self.assertEqual(panel._vox_pause.maximum(), 2000)
         self.assertEqual(panel._vox_pause.singleStep(), 50)
         self.assertEqual(panel._vox_pause.value(), int(panel._prefs["paragraph_pause_ms"]))
+        self.assertIn("Words per chunk:", voice_labels)
+        self.assertEqual(panel._vox_max_words.minimum(), 10)
+        self.assertEqual(panel._vox_max_words.maximum(), 80)
+        self.assertEqual(panel._vox_max_words.singleStep(), 1)
+        self.assertEqual(panel._vox_max_words.value(), int(panel._prefs["vox_max_words"]))
         self.assertEqual(panel._vox_polish.text(), "Voice polish (EQ + loudness)")
         self.assertEqual(panel._vox_polish.isChecked(), bool(panel._prefs["voice_polish"]))
         voice_buttons = [button.text() for button in voice_page.findChildren(QPushButton)]
@@ -1488,6 +1493,29 @@ class VoiceReferenceTests(unittest.TestCase):
             again = load_app_prefs(folder)
             self.assertEqual(again["reference_wav_en"], "F:/old.wav")
             self.assertEqual(again["reference_transcript_en"], "In the quiet hours before dawn.")
+
+    def test_words_per_chunk_spinbox_is_what_the_next_dub_uses(self):
+        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+        from PyQt6.QtWidgets import QApplication
+        from ui.pipeline_controller import PipelineController
+        from ui.sleepy_panel import SleepyPanel
+
+        app = QApplication.instance() or QApplication([])
+        panel = SleepyPanel(PipelineController())
+        with tempfile.TemporaryDirectory() as folder:
+            panel._config_dir = folder
+            panel._vox_max_words.setValue(22)
+            self.assertEqual(panel._prefs["vox_max_words"], 22)
+            self.assertEqual(panel._dubbing._chunk_words, 22)
+            self.assertEqual(panel._dubbing._italian_job_settings()["max_words_per_chunk"], 22)
+            saved = load_app_prefs(folder)
+            self.assertEqual(saved["vox_max_words"], 22)
+            panel._dubbing.set_busy(True)
+            self.assertFalse(panel._vox_max_words.isEnabled())
+            panel._dubbing.set_busy(False)
+            self.assertTrue(panel._vox_max_words.isEnabled())
+        panel.deleteLater()
+        app.processEvents()
 
     def test_voice_render_defaults_roundtrip(self):
         with tempfile.TemporaryDirectory() as folder:

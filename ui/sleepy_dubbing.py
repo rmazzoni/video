@@ -866,10 +866,13 @@ class SleepyDubbingTab(QWidget):
             steps.setEnabled(not busy)
         pause = getattr(self.host, "_vox_pause", None)
         polish = getattr(self.host, "_vox_polish", None)
+        max_words = getattr(self.host, "_vox_max_words", None)
         if pause is not None:
             pause.setEnabled(not busy)
         if polish is not None:
             polish.setEnabled(not busy)
+        if max_words is not None:
+            max_words.setEnabled(not busy)
         for button in self._regen_buttons.values():
             button.setEnabled(not busy)
         if not busy:
@@ -2160,6 +2163,9 @@ class SleepyDubbingTab(QWidget):
             voice_polish = bool(polish.isChecked())
         else:
             voice_polish = bool(stored.get("voice_polish", True))
+        words = getattr(self.host, "_vox_max_words", None)
+        if words is not None:
+            self._chunk_words = int(words.value())
         return {
             "vox_cfg": cfg,
             "vox_steps": step_count,
