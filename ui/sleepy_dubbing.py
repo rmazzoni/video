@@ -524,6 +524,7 @@ class SleepyDubbingTab(QWidget):
         self._spoken_voice: dict = {}
         self._seeds: dict = {}
         self._regen_buttons: dict = {}
+        self._merge_buttons: dict = {}
         self._sent_text: dict = {}
         self._has_record: dict = {}
         self._baseline: dict = {}
@@ -875,6 +876,17 @@ class SleepyDubbingTab(QWidget):
             max_words.setEnabled(not busy)
         for button in self._regen_buttons.values():
             button.setEnabled(not busy)
+        for scene_id, button in self._merge_buttons.items():
+            order = self._scene_order()
+            button.setEnabled(
+                not busy
+                and scene_id in order
+                and order.index(scene_id) < len(order) - 1
+            )
+        for tools in self._tool_rows.values():
+            for button in tools.findChildren(QPushButton):
+                if button.text() in {"Add", "Delete"}:
+                    button.setEnabled(not busy)
         if not busy:
             self._update_dub_btn()
             self._update_save_btn()
@@ -950,6 +962,7 @@ class SleepyDubbingTab(QWidget):
         self._spoken_voice = {}
         self._seeds = {}
         self._regen_buttons = {}
+        self._merge_buttons = {}
         self._sent_text = {}
         self._has_record = {}
         self._baseline = {}
@@ -1158,6 +1171,28 @@ class SleepyDubbingTab(QWidget):
         header.addStretch(1)
         header.addWidget(deepl)
         header.addWidget(bookmark)
+        add_paragraph = QPushButton("Add")
+        add_paragraph.setFixedHeight(28)
+        add_paragraph.setToolTip("Add an empty paragraph after this one")
+        add_paragraph.clicked.connect(
+            lambda _checked=False, sid=scene_id: self.add_paragraph_after(sid)
+        )
+        delete_paragraph = QPushButton("Delete")
+        delete_paragraph.setFixedHeight(28)
+        delete_paragraph.setToolTip("Delete this paragraph and its text")
+        delete_paragraph.clicked.connect(
+            lambda _checked=False, sid=scene_id: self.delete_paragraph(sid)
+        )
+        merge_paragraph = QPushButton("Merge")
+        merge_paragraph.setFixedHeight(28)
+        merge_paragraph.setToolTip("Merge this paragraph with the following one")
+        merge_paragraph.clicked.connect(
+            lambda _checked=False, sid=scene_id: self.merge_paragraph_with_next(sid)
+        )
+        self._merge_buttons[scene_id] = merge_paragraph
+        header.addWidget(add_paragraph)
+        header.addWidget(delete_paragraph)
+        header.addWidget(merge_paragraph)
 
         editor = QPlainTextEdit()
         editor.setPlainText(dubbed)
@@ -1329,6 +1364,14 @@ class SleepyDubbingTab(QWidget):
         tools = self._tool_rows.get(scene_id)
         if tools is not None:
             tools.setVisible(scene_id == self._selected_sid)
+        merge = self._merge_buttons.get(scene_id)
+        if merge is not None:
+            order = self._scene_order()
+            merge.setEnabled(
+                scene_id in order
+                and order.index(scene_id) < len(order) - 1
+                and not self._synthesis_busy
+            )
         self._update_chapter_marks()
 
     def _chapters_path(self) -> str:
@@ -1654,6 +1697,158 @@ class SleepyDubbingTab(QWidget):
         self._save_btn.setEnabled(enabled and not self._synthesis_busy)
         self._save_btn.setStyleSheet(_BTN_SS.format(bg=background, hv=hover))
 
+    def _fresh_scene_id(self) -> int:
+        highest = 0
+        for scene_id in self._editors:
+            highest = max(highest, int(scene_id))
+        audio_dir = os.path.join(self.project(), "output", "audio") if self.project() else ""
+        if audio_dir and os.path.isdir(audio_dir):
+            for name in os.listdir(audio_dir):
+                if not (name.startswith("scene_") and name.endswith(".mp3")):
+                    continue
+                try:
+                    highest = max(highest, int(name[6:-4]))
+                except ValueError:
+                    continue
+        return highest + 1
+
+    def _store_paragraphs(self, scenes: list) -> list:
+        from sleepy.chapter import narration_path, scenes_path, store_scenes, write_text
+
+        language = self.voice_language()
+        project = self.project()
+        if scenes:
+            return store_scenes(project, language, scenes)
+        write_text(narration_path(project, language), "")
+        write_text(os.path.join(project, "input", "narration.txt"), "")
+        Path(scenes_path(project)).write_text("scenes: []\n", encoding="utf-8")
+        return []
+
+    def _rewrite_paragraphs(
+        self,
+        chapters: list,
+        scenes: list,
+        removed: list,
+        *,
+        focus: int,
+        select_id: int = None,
+    ) -> None:
+        language = self.voice_language()
+        kept = [int(scene["id"]) for scene in scenes]
+        snapshot = self._dubbing_snapshot(kept)
+        scenes = self._store_paragraphs(scenes)
+        for scene in scenes:
+            scene_id = int(scene["id"])
+            row = snapshot.get(scene_id)
+            if not isinstance(row, dict):
+                continue
+            if str(row.get("dubbed") or "").strip() != str(scene.get("text") or "").strip():
+                snapshot.pop(scene_id, None)
+        for scene_id in removed:
+            path = self._audio_path(scene_id)
+            if path and os.path.isfile(path):
+                try:
+                    os.remove(path)
+                except OSError:
+                    pass
+        self._chapters = chapters
+        self._chapter_index = max(0, min(int(focus), max(0, len(chapters) - 1)))
+        self._save_chapters()
+        narration = "\n\n".join(
+            str(scene.get("text") or "").strip()
+            for scene in scenes
+            if str(scene.get("text") or "").strip()
+        )
+        self._show_imported(
+            scenes,
+            language,
+            narration,
+            reset_chapters=False,
+            focus=self._chapter_index,
+            existing=snapshot,
+            select_id=select_id,
+        )
+
+    def add_paragraph_after(self, scene_id: int) -> None:
+        if self._synthesis_busy or scene_id not in self._editors:
+            return
+        chapter_index, position = self._chapter_of(scene_id)
+        new_id = self._fresh_scene_id()
+        chapters = [
+            {"title": chapter["title"], "scene_ids": list(chapter["scene_ids"])}
+            for chapter in self._chapters
+        ]
+        chapters[chapter_index]["scene_ids"].insert(position + 1, new_id)
+        scenes = self._current_scene_rows()
+        insert_at = 0
+        for index, row in enumerate(scenes):
+            if int(row["id"]) == int(scene_id):
+                insert_at = index + 1
+                break
+        scenes.insert(insert_at, {"id": new_id, "text": "", "caption": ""})
+        self._rewrite_paragraphs(
+            chapters, scenes, [], focus=chapter_index, select_id=new_id,
+        )
+        self._status.setText(f"Added empty paragraph {new_id:03d}.")
+
+    def delete_paragraph(self, scene_id: int) -> None:
+        if self._synthesis_busy or scene_id not in self._editors:
+            return
+        order = self._scene_order()
+        position = order.index(scene_id) if scene_id in order else -1
+        neighbor = None
+        if position >= 0 and position + 1 < len(order):
+            neighbor = order[position + 1]
+        elif position > 0:
+            neighbor = order[position - 1]
+        chapters = []
+        focus = self._chapter_index
+        for index, chapter in enumerate(self._chapters):
+            ids = [item for item in chapter["scene_ids"] if item != scene_id]
+            if scene_id in chapter["scene_ids"]:
+                focus = index
+            chapters.append({"title": chapter["title"], "scene_ids": ids})
+        scenes = [row for row in self._current_scene_rows() if int(row["id"]) != int(scene_id)]
+        self._rewrite_paragraphs(
+            chapters, scenes, [scene_id], focus=focus, select_id=neighbor,
+        )
+        self._status.setText(f"Deleted paragraph {scene_id:03d}.")
+
+    def merge_paragraph_with_next(self, scene_id: int) -> None:
+        if self._synthesis_busy or scene_id not in self._editors:
+            return
+        order = self._scene_order()
+        if scene_id not in order or order.index(scene_id) >= len(order) - 1:
+            self._status.setText("There is no following paragraph to merge.")
+            return
+        next_id = order[order.index(scene_id) + 1]
+        left = self._editors[scene_id].toPlainText().strip()
+        right = self._editors[next_id].toPlainText().strip()
+        if left and right:
+            merged = left + " " + right
+        else:
+            merged = left or right
+        chapters = []
+        focus = self._chapter_index
+        for index, chapter in enumerate(self._chapters):
+            ids = [item for item in chapter["scene_ids"] if item != next_id]
+            if scene_id in chapter["scene_ids"]:
+                focus = index
+            chapters.append({"title": chapter["title"], "scene_ids": ids})
+        scenes = []
+        for row in self._current_scene_rows():
+            row_id = int(row["id"])
+            if row_id == int(next_id):
+                continue
+            if row_id == int(scene_id):
+                row = dict(row)
+                row["text"] = merged
+            scenes.append(row)
+        self._rewrite_paragraphs(
+            chapters, scenes, [next_id], focus=focus, select_id=scene_id,
+        )
+        self._status.setText(f"Merged paragraph {next_id:03d} into {scene_id:03d}.")
+
     def save(self, quiet: bool = False) -> bool:
         path = self._output("dubbing.yaml")
         if not path:
@@ -1925,6 +2120,7 @@ class SleepyDubbingTab(QWidget):
         reset_chapters: bool,
         focus: int,
         existing: dict = None,
+        select_id: int = None,
     ) -> None:
         self.host._scenes = scenes
         script = getattr(self.host, "_script", None)
@@ -1941,7 +2137,13 @@ class SleepyDubbingTab(QWidget):
             reset_chapters=reset_chapters,
             focus_chapter=focus,
         )
-        self.save(quiet=True)
+        if self._editors:
+            self.save(quiet=True)
+        elif self._output("dubbing.yaml"):
+            Path(self._output("dubbing.yaml")).write_text("{}\n", encoding="utf-8")
+        if select_id in self._editors:
+            self._reveal_scene(int(select_id))
+            self._select_scene(int(select_id))
         self.host._log(f"{language} narration loaded ({len(scenes)} scene(s)).")
         if reset_chapters:
             self._status.setText(

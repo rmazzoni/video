@@ -1348,6 +1348,70 @@ class SleepyPanelTests(unittest.TestCase):
         panel.deleteLater()
         app.processEvents()
 
+    def test_paragraph_tools_add_delete_and_merge(self):
+        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+        import yaml
+        from PyQt6.QtWidgets import QApplication, QPushButton
+        from ui.pipeline_controller import PipelineController
+        from ui.sleepy_panel import SleepyPanel
+
+        app = QApplication.instance() or QApplication([])
+        panel = SleepyPanel(PipelineController())
+        dubbing = panel._dubbing
+        with tempfile.TemporaryDirectory() as folder:
+            audio = os.path.join(folder, "output", "audio")
+            os.makedirs(audio, exist_ok=True)
+            Path(os.path.join(folder, "output", "scenes.yaml")).write_text(
+                "scenes:\n"
+                "- {id: 1, text: Prima frase.}\n"
+                "- {id: 2, text: Seconda frase.}\n"
+                "- {id: 3, text: Terza frase.}\n",
+                encoding="utf-8",
+            )
+            Path(os.path.join(audio, "scene_002.mp3")).write_bytes(b"spoken")
+            panel._project = folder
+            dubbing.load_from_scenes()
+            self.assertEqual(dubbing._selected_sid, 1)
+            self.assertTrue(dubbing._tool_rows[2].isHidden())
+            labels = [
+                button.text()
+                for button in dubbing._tool_rows[1].findChildren(QPushButton)
+            ]
+            self.assertIn("Add", labels)
+            self.assertIn("Delete", labels)
+            self.assertIn("Merge", labels)
+            dubbing._select_scene(1)
+            self.assertFalse(dubbing._tool_rows[1].isHidden())
+            self.assertTrue(dubbing._merge_buttons[3].isEnabled() is False)
+
+            dubbing.merge_paragraph_with_next(1)
+            self.assertEqual(dubbing._scene_order(), [1, 3])
+            self.assertEqual(dubbing._editors[1].toPlainText().strip(), "Prima frase. Seconda frase.")
+            self.assertNotIn(2, dubbing._editors)
+            self.assertFalse(os.path.isfile(os.path.join(audio, "scene_002.mp3")))
+
+            dubbing.add_paragraph_after(1)
+            self.assertEqual(dubbing._scene_order(), [1, 4, 3])
+            self.assertEqual(dubbing._editors[4].toPlainText(), "")
+            self.assertEqual(dubbing._selected_sid, 4)
+            dubbing.load_from_scenes()
+            self.assertEqual(dubbing._scene_order(), [1, 4, 3])
+            self.assertEqual(dubbing._editors[4].toPlainText().strip(), "")
+
+            dubbing.delete_paragraph(4)
+            self.assertEqual(dubbing._scene_order(), [1, 3])
+            self.assertNotIn(4, dubbing._editors)
+            saved = yaml.safe_load(
+                Path(os.path.join(folder, "output", "scenes.yaml")).read_text(encoding="utf-8")
+            )
+            self.assertEqual([row["id"] for row in saved["scenes"]], [1, 3])
+            self.assertEqual(saved["scenes"][0]["text"], "Prima frase. Seconda frase.")
+            dubbing.merge_paragraph_with_next(3)
+            self.assertEqual(dubbing._scene_order(), [1, 3])
+            self.assertIn("no following paragraph", dubbing._status.text())
+        panel.deleteLater()
+        app.processEvents()
+
     def test_replace_keeps_the_old_scene_number_for_the_old_paragraph(self):
         from ui.sleepy_dubbing import place_chapter_scenes
 
