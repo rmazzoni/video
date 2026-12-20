@@ -79,7 +79,13 @@ class ItalianNormalizeTests(unittest.TestCase):
             "A14",
             "5G",
         )
-        self.assertEqual(self.norm("1° dicembre 2026"), "primo dicembre duemilaventisei")
+        self.assertEqual(self.norm("1° dicembre 2026"), "primo dicembre duemila ventisei")
+        self.assertEqual(self.fe._it_int(2026), "duemila ventisei")
+        self.assertEqual(self.fe._it_int(1999), "mille novecento novantanove")
+        self.assertEqual(self.fe._it_int(1250), "mille duecento cinquanta")
+        self.assertEqual(self.fe._it_int(180), "centottanta")
+        self.assertEqual(self.norm("1.250"), "mille duecento cinquanta")
+        self.assertEqual(self.norm("200.500"), "duecento mila cinquecento")
         self.assertEqual(self.norm("2°"), "secondo")
         self.assertEqual(self.norm("3°"), "terzo")
         self.assertEqual(self.norm("1ª"), "prima")

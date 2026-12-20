@@ -1207,14 +1207,24 @@ class SleepyDubbingTab(QWidget):
         undo_merge.clicked.connect(self.undo_merge)
         undo_merge.setEnabled(bool(self._merge_undos) and not self._synthesis_busy)
         self._undo_merge_buttons[scene_id] = undo_merge
+        arrow_style = (
+            "QPushButton { background-color:#1D1B20; color:#E6E1E5; "
+            "border:1px solid #211F26; border-radius:2px; padding:0; "
+            "min-width:36px; min-height:36px; font-size:22px; font-weight:bold; }"
+            "QPushButton:hover { background-color:#2A282F; }"
+            "QPushButton:pressed { background-color:#211F26; }"
+            "QPushButton:disabled { color:#8E8B90; border-color:#211F26; }"
+        )
         move_up = QPushButton("↑")
-        move_up.setFixedSize(28, 28)
+        move_up.setFixedSize(36, 36)
+        move_up.setStyleSheet(arrow_style)
         move_up.setToolTip("Move this paragraph up")
         move_up.clicked.connect(
             lambda _checked=False, sid=scene_id: self.move_paragraph(sid, -1)
         )
         move_down = QPushButton("↓")
-        move_down.setFixedSize(28, 28)
+        move_down.setFixedSize(36, 36)
+        move_down.setStyleSheet(arrow_style)
         move_down.setToolTip("Move this paragraph down")
         move_down.clicked.connect(
             lambda _checked=False, sid=scene_id: self.move_paragraph(sid, 1)

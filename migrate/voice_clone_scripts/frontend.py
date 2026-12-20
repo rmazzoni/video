@@ -116,6 +116,14 @@ def _split_it(core):
     return int(digits or "0"), ""
 
 
+def _it_int(value):
+    """Spell an integer, with spaces inside long fused compounds."""
+    word = num2words(int(value), lang="it")
+    word = re.sub(r"(mille|mila)(?=[a-zàèéìòù])", r"\1 ", word)
+    word = re.sub(r"(cento)(?=(?!tt)[a-zàèéìòù])", r"\1 ", word)
+    return word
+
+
 def _frac_words(frac):
     """Leading zeros stay 'zero'. The rest is one Italian number, not a float."""
     index = 0
@@ -125,13 +133,13 @@ def _frac_words(frac):
         index += 1
     rest = frac[index:]
     if rest:
-        parts.append(num2words(int(rest), lang="it"))
+        parts.append(_it_int(rest))
     return " ".join(parts) if parts else "zero"
 
 
 def _it_number(core):
     whole, frac = _split_it(core)
-    spoken = num2words(int(whole), lang="it")
+    spoken = _it_int(whole)
     if frac:
         spoken += " virgola " + _frac_words(frac)
     return spoken
@@ -142,10 +150,10 @@ def _major(whole, kind):
     if kind == "euro":
         if whole == 1:
             return "un euro"
-        return num2words(whole, lang="it") + " euro"
+        return _it_int(whole) + " euro"
     if whole == 1:
         return "un dollaro"
-    return num2words(whole, lang="it") + " dollari"
+    return _it_int(whole) + " dollari"
 
 
 def _cents(frac):
@@ -166,7 +174,7 @@ def _money(core, kind):
     cents = _cents(frac)
     if cents <= 0:
         return _major(whole, kind)
-    cent_words = "un" if cents == 1 else num2words(int(cents), lang="it")
+    cent_words = "un" if cents == 1 else _it_int(cents)
     if kind == "euro":
         return _major(whole, kind) + " e " + cent_words
     unit = "centesimo" if cents == 1 else "centesimi"
@@ -192,11 +200,11 @@ def _ordinal(match):
 
 def _road(match):
     letters = " ".join(_LETTER[ch] for ch in match.group(1))
-    return letters + " " + num2words(int(match.group(2)), lang="it")
+    return letters + " " + _it_int(match.group(2))
 
 
 def _alnum(match):
-    return num2words(int(match.group(1)), lang="it") + "-" + _LETTER[match.group(2)]
+    return _it_int(match.group(1)) + "-" + _LETTER[match.group(2)]
 
 
 def _collapse_punctuation(text):
@@ -214,9 +222,9 @@ def _collapse_punctuation(text):
 def _time_it(match):
     hour = int(match.group(1))
     minute = int(match.group(2))
-    spoken = num2words(hour, lang="it")
+    spoken = _it_int(hour)
     if minute:
-        spoken += " e " + num2words(minute, lang="it")
+        spoken += " e " + _it_int(minute)
     return spoken
 
 
