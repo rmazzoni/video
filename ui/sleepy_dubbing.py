@@ -669,7 +669,9 @@ class SleepyDubbingTab(QWidget):
         self._sentence_pause_ms = _pref_int("vox_sentence_pause_ms", 280)
 
         export_text = QPushButton("Export text")
-        export_text.setToolTip("Save the edited narration as a .txt file in the project output folder")
+        export_text.setToolTip(
+            "Save the edited narration as a .txt file, with the chapter titles and paragraph order"
+        )
         export_text.clicked.connect(self.export_text)
 
         export = QPushButton("📄 Export Word")
@@ -2445,12 +2447,8 @@ class SleepyDubbingTab(QWidget):
         if not self._editors:
             QMessageBox.warning(self, "Nothing to export", "Paste or upload the narration first.")
             return
-        paragraphs = [
-            self._editors[scene_id].toPlainText().strip()
-            for scene_id in sorted(self._editors)
-            if self._editors[scene_id].toPlainText().strip()
-        ]
-        if not paragraphs:
+        body = self._chapter_export_text()
+        if not body.strip():
             QMessageBox.warning(self, "Nothing to export", "The scenes have no text.")
             return
         out_dir = os.path.join(project, "output")
@@ -2460,7 +2458,7 @@ class SleepyDubbingTab(QWidget):
             f"{os.path.basename(project).replace(' ', '_')}_narration.txt",
         )
         try:
-            Path(out_path).write_text("\n\n".join(paragraphs) + "\n", encoding="utf-8")
+            Path(out_path).write_text(body, encoding="utf-8")
         except OSError as exc:
             QMessageBox.warning(self, "Export failed", str(exc))
             return
@@ -2469,6 +2467,42 @@ class SleepyDubbingTab(QWidget):
             f"Narration text saved: {out_path}. "
             "The audio files are output/audio/scene_NNN.mp3 after Dub All or preview."
         )
+
+    def _chapter_export_text(self) -> str:
+        """One document: each chapter title, then that chapter's paragraphs in order."""
+        blocks = []
+        seen = set()
+        chapters = self._chapters or [{"title": "Chapter 1", "scene_ids": list(self._scene_order())}]
+        for chapter in chapters:
+            title = str(chapter.get("title") or "").strip() or "Chapter"
+            paragraphs = []
+            for scene_id in chapter.get("scene_ids") or []:
+                editor = self._editors.get(scene_id)
+                if editor is None:
+                    continue
+                seen.add(scene_id)
+                text = editor.toPlainText().strip()
+                if text:
+                    paragraphs.append(text)
+            if paragraphs:
+                blocks.append(title + "\n\n" + "\n\n".join(paragraphs))
+            else:
+                blocks.append(title)
+        leftovers = []
+        for scene_id in self._scene_order():
+            if scene_id in seen:
+                continue
+            text = self._editors[scene_id].toPlainText().strip()
+            if text:
+                leftovers.append(text)
+        if leftovers:
+            blocks.append("\n\n".join(leftovers))
+        if not any(
+            self._editors[scene_id].toPlainText().strip()
+            for scene_id in self._editors
+        ):
+            return ""
+        return "\n\n".join(blocks) + "\n"
 
     def export_word(self) -> None:
         project = self.project()

@@ -1167,8 +1167,48 @@ class SleepyPanelTests(unittest.TestCase):
             exported = os.path.join(project, "output", "Notiziario_narration.txt")
             self.assertEqual(
                 Path(exported).read_text(encoding="utf-8"),
-                "Cominciamo dalla politica.\n\nIl governo ha presentato un disegno di legge.\n",
+                "Chapter 1\n\n"
+                "Cominciamo dalla politica.\n\n"
+                "Il governo ha presentato un disegno di legge.\n",
             )
+        panel.deleteLater()
+        app.processEvents()
+
+    def test_export_text_keeps_the_chapter_division(self):
+        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+        from PyQt6.QtWidgets import QApplication
+        from ui.pipeline_controller import PipelineController
+        from ui.sleepy_panel import SleepyPanel
+
+        app = QApplication.instance() or QApplication([])
+        panel = SleepyPanel(PipelineController())
+        dubbing = panel._dubbing
+        with tempfile.TemporaryDirectory() as folder:
+            project = create_episode(folder, "Notiziario")
+            panel._project = project
+            dubbing._import_narration(
+                "Cominciamo dalla politica di oggi.\n\n"
+                "Il governo ha presentato un disegno di legge.\n\n"
+                "La chiusura parte dal voto in aula.\n\n"
+                "Il commento finale resta per ultimo."
+            )
+            dubbing._split_chapter_at(3, "Chiusura")
+            dubbing.move_paragraph(4, -1)
+            dubbing.export_text()
+            exported = Path(
+                os.path.join(project, "output", "Notiziario_narration.txt")
+            ).read_text(encoding="utf-8")
+            self.assertEqual(
+                exported,
+                "Chapter 1\n\n"
+                "Cominciamo dalla politica di oggi.\n\n"
+                "Il governo ha presentato un disegno di legge.\n\n"
+                "Chiusura\n\n"
+                "Il commento finale resta per ultimo.\n\n"
+                "La chiusura parte dal voto in aula.\n",
+            )
+            self.assertEqual(dubbing._chapters[0]["scene_ids"], [1, 2])
+            self.assertEqual(dubbing._chapters[1]["scene_ids"], [4, 3])
         panel.deleteLater()
         app.processEvents()
 
