@@ -526,6 +526,8 @@ class SleepyDubbingTab(QWidget):
         self._regen_buttons: dict = {}
         self._merge_buttons: dict = {}
         self._undo_merge_buttons: dict = {}
+        self._up_buttons: dict = {}
+        self._down_buttons: dict = {}
         self._merge_undos: list = []
         self._sent_text: dict = {}
         self._has_record: dict = {}
@@ -890,6 +892,7 @@ class SleepyDubbingTab(QWidget):
                     button.setEnabled(not busy)
         for button in self._undo_merge_buttons.values():
             button.setEnabled(not busy and bool(self._merge_undos))
+        self._sync_paragraph_move_buttons()
         if not busy:
             self._update_dub_btn()
             self._update_save_btn()
@@ -969,6 +972,8 @@ class SleepyDubbingTab(QWidget):
         self._regen_buttons = {}
         self._merge_buttons = {}
         self._undo_merge_buttons = {}
+        self._up_buttons = {}
+        self._down_buttons = {}
         self._sent_text = {}
         self._has_record = {}
         self._baseline = {}
@@ -1202,9 +1207,25 @@ class SleepyDubbingTab(QWidget):
         undo_merge.clicked.connect(self.undo_merge)
         undo_merge.setEnabled(bool(self._merge_undos) and not self._synthesis_busy)
         self._undo_merge_buttons[scene_id] = undo_merge
+        move_up = QPushButton("↑")
+        move_up.setFixedSize(28, 28)
+        move_up.setToolTip("Move this paragraph up")
+        move_up.clicked.connect(
+            lambda _checked=False, sid=scene_id: self.move_paragraph(sid, -1)
+        )
+        move_down = QPushButton("↓")
+        move_down.setFixedSize(28, 28)
+        move_down.setToolTip("Move this paragraph down")
+        move_down.clicked.connect(
+            lambda _checked=False, sid=scene_id: self.move_paragraph(sid, 1)
+        )
+        self._up_buttons[scene_id] = move_up
+        self._down_buttons[scene_id] = move_down
         header.addWidget(add_paragraph)
         header.addWidget(delete_paragraph)
         header.addWidget(merge_paragraph)
+        header.addWidget(move_up)
+        header.addWidget(move_down)
         header.addWidget(undo_merge)
 
         editor = QPlainTextEdit()
@@ -1388,6 +1409,7 @@ class SleepyDubbingTab(QWidget):
         undo_merge = self._undo_merge_buttons.get(scene_id)
         if undo_merge is not None:
             undo_merge.setEnabled(bool(self._merge_undos) and not self._synthesis_busy)
+        self._sync_paragraph_move_buttons(scene_id)
         self._update_chapter_marks()
 
     def _chapters_path(self) -> str:
@@ -1528,6 +1550,7 @@ class SleepyDubbingTab(QWidget):
             self._cards_layout.insertWidget(self._cards_layout.count() - 1, card)
         self._chapter_title.setText(self._chapters[index]["title"])
         self._chapter_empty.setVisible(not visible)
+        self._sync_paragraph_move_buttons()
         self._fit_cards()
 
     def _chapter_of(self, scene_id: int) -> tuple:
@@ -1862,6 +1885,84 @@ class SleepyDubbingTab(QWidget):
             chapters, scenes, [scene_id], focus=focus, select_id=neighbor,
         )
         self._status.setText(f"Deleted paragraph {scene_id:03d}.")
+
+    def _paragraph_move_destination(self, scene_id: int, step: int):
+        if scene_id not in self._editors or step not in (-1, 1) or not self._chapters:
+            return None
+        chapter_index, position = self._chapter_of(scene_id)
+        ids = self._chapters[chapter_index]["scene_ids"]
+        if step < 0:
+            if position > 0:
+                return chapter_index, position - 1
+            if chapter_index > 0:
+                previous = self._chapters[chapter_index - 1]["scene_ids"]
+                return chapter_index - 1, len(previous)
+            return None
+        if position < len(ids) - 1:
+            return chapter_index, position + 1
+        if chapter_index + 1 < len(self._chapters):
+            return chapter_index + 1, 0
+        return None
+
+    def _sync_paragraph_move_buttons(self, scene_id: int = None) -> None:
+        scene_ids = [scene_id] if scene_id is not None else list(self._up_buttons)
+        for sid in scene_ids:
+            up = self._up_buttons.get(sid)
+            down = self._down_buttons.get(sid)
+            if up is not None:
+                up.setEnabled(
+                    not self._synthesis_busy
+                    and self._paragraph_move_destination(sid, -1) is not None
+                )
+            if down is not None:
+                down.setEnabled(
+                    not self._synthesis_busy
+                    and self._paragraph_move_destination(sid, 1) is not None
+                )
+
+    def _rows_in_chapter_order(self, chapters: list) -> list:
+        by_id = {int(row["id"]): row for row in self._current_scene_rows()}
+        scenes = []
+        seen = set()
+        for chapter in chapters:
+            for scene_id in chapter["scene_ids"]:
+                row = by_id.get(int(scene_id))
+                if row is None or int(scene_id) in seen:
+                    continue
+                scenes.append(row)
+                seen.add(int(scene_id))
+        for scene_id, row in by_id.items():
+            if scene_id not in seen:
+                scenes.append(row)
+        return scenes
+
+    def move_paragraph(self, scene_id: int, step: int) -> None:
+        if self._synthesis_busy or scene_id not in self._editors:
+            return
+        destination = self._paragraph_move_destination(scene_id, step)
+        if destination is None:
+            if step < 0:
+                self._status.setText("This paragraph is already first.")
+            else:
+                self._status.setText("This paragraph is already last.")
+            return
+        source, position = self._chapter_of(scene_id)
+        dest_chapter, dest_index = destination
+        chapters = [
+            {"title": chapter["title"], "scene_ids": list(chapter["scene_ids"])}
+            for chapter in self._chapters
+        ]
+        chapters[source]["scene_ids"].pop(position)
+        chapters[dest_chapter]["scene_ids"].insert(dest_index, scene_id)
+        self._rewrite_paragraphs(
+            chapters,
+            self._rows_in_chapter_order(chapters),
+            [],
+            focus=dest_chapter,
+            select_id=scene_id,
+        )
+        direction = "up" if step < 0 else "down"
+        self._status.setText(f"Moved paragraph {scene_id:03d} {direction}.")
 
     def merge_paragraph_with_next(self, scene_id: int) -> None:
         if self._synthesis_busy or scene_id not in self._editors:

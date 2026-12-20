@@ -1380,6 +1380,8 @@ class SleepyPanelTests(unittest.TestCase):
             self.assertIn("Add", labels)
             self.assertIn("Delete", labels)
             self.assertIn("Merge", labels)
+            self.assertIn("↑", labels)
+            self.assertIn("↓", labels)
             self.assertIn("Undo merge", labels)
             self.assertFalse(dubbing._undo_merge_buttons[1].isEnabled())
             dubbing._select_scene(1)
@@ -1466,6 +1468,99 @@ class SleepyPanelTests(unittest.TestCase):
             self.assertEqual(dubbing._chapters[1]["title"], "Nuovo")
             self.assertEqual(dubbing._chapters[1]["scene_ids"], [])
             self.assertEqual(dubbing._scene_order(), [1, 2, 3])
+        panel.deleteLater()
+        app.processEvents()
+
+    def test_paragraph_arrows_move_within_and_across_chapters(self):
+        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+        import yaml
+        from PyQt6.QtWidgets import QApplication, QPushButton
+        from ui.pipeline_controller import PipelineController
+        from ui.sleepy_panel import SleepyPanel
+
+        app = QApplication.instance() or QApplication([])
+        panel = SleepyPanel(PipelineController())
+        dubbing = panel._dubbing
+        with tempfile.TemporaryDirectory() as folder:
+            audio = os.path.join(folder, "output", "audio")
+            os.makedirs(audio, exist_ok=True)
+            Path(os.path.join(folder, "output", "scenes.yaml")).write_text(
+                "scenes:\n"
+                "- {id: 1, text: Prima frase.}\n"
+                "- {id: 2, text: Seconda frase.}\n"
+                "- {id: 3, text: Terza frase.}\n"
+                "- {id: 4, text: Quarta frase.}\n",
+                encoding="utf-8",
+            )
+            Path(os.path.join(audio, "scene_002.mp3")).write_bytes(b"keep-audio")
+            panel._project = folder
+            dubbing.load_from_scenes()
+            layout = dubbing._tool_rows[1].layout()
+            texts = []
+            for index in range(layout.count()):
+                widget = layout.itemAt(index).widget()
+                if isinstance(widget, QPushButton):
+                    texts.append(widget.text())
+            merge_at = texts.index("Merge")
+            self.assertEqual(texts[merge_at + 1:merge_at + 3], ["↑", "↓"])
+            self.assertFalse(dubbing._up_buttons[1].isEnabled())
+            self.assertTrue(dubbing._down_buttons[1].isEnabled())
+            self.assertTrue(dubbing._up_buttons[4].isEnabled())
+            self.assertFalse(dubbing._down_buttons[4].isEnabled())
+
+            dubbing.move_paragraph(2, -1)
+            self.assertEqual(dubbing._scene_order(), [2, 1, 3, 4])
+            self.assertEqual(dubbing._selected_sid, 2)
+            dubbing.move_paragraph(2, 1)
+            self.assertEqual(dubbing._scene_order(), [1, 2, 3, 4])
+            dubbing.move_paragraph(3, 1)
+            self.assertEqual(dubbing._chapters[0]["scene_ids"], [1, 2, 4, 3])
+            self.assertEqual(
+                Path(os.path.join(audio, "scene_002.mp3")).read_bytes(),
+                b"keep-audio",
+            )
+            dubbing.move_paragraph(1, -1)
+            self.assertEqual(dubbing._scene_order(), [1, 2, 4, 3])
+            self.assertIn("already first", dubbing._status.text())
+            dubbing.move_paragraph(3, 1)
+            self.assertEqual(dubbing._scene_order(), [1, 2, 4, 3])
+            self.assertIn("already last", dubbing._status.text())
+
+            dubbing._split_chapter_at(4, "Chiusura")
+            self.assertEqual(dubbing._chapters[0]["scene_ids"], [1, 2])
+            self.assertEqual(dubbing._chapters[1]["scene_ids"], [4, 3])
+            dubbing._show_chapter(0)
+            dubbing.move_paragraph(2, 1)
+            self.assertEqual(dubbing._chapters[0]["scene_ids"], [1])
+            self.assertEqual(dubbing._chapters[1]["scene_ids"], [2, 4, 3])
+            self.assertEqual(dubbing._chapter_index, 1)
+            self.assertEqual(dubbing._selected_sid, 2)
+            dubbing.move_paragraph(2, -1)
+            self.assertEqual(dubbing._chapters[0]["scene_ids"], [1, 2])
+            self.assertEqual(dubbing._chapters[1]["scene_ids"], [4, 3])
+            self.assertEqual(dubbing._chapter_index, 0)
+            saved = yaml.safe_load(
+                Path(os.path.join(folder, "output", "scenes.yaml")).read_text(
+                    encoding="utf-8"
+                )
+            )
+            self.assertEqual([row["id"] for row in saved["scenes"]], [1, 2, 4, 3])
+            dubbing.load_from_scenes()
+            self.assertEqual(dubbing._chapters[0]["scene_ids"], [1, 2])
+            self.assertEqual(dubbing._chapters[1]["scene_ids"], [4, 3])
+            self.assertEqual(dubbing._scene_order(), [1, 2, 4, 3])
+            self.assertTrue(os.path.isfile(os.path.join(audio, "scene_002.mp3")))
+
+            dubbing._show_chapter(1)
+            dubbing._add_empty_chapter("Vuoto")
+            self.assertEqual(dubbing._chapters[1]["scene_ids"], [4, 3])
+            self.assertEqual(dubbing._chapters[2]["title"], "Vuoto")
+            self.assertEqual(dubbing._chapters[2]["scene_ids"], [])
+            dubbing._show_chapter(1)
+            dubbing.move_paragraph(3, 1)
+            self.assertEqual(dubbing._chapters[1]["scene_ids"], [4])
+            self.assertEqual(dubbing._chapters[2]["scene_ids"], [3])
+            self.assertEqual(dubbing._chapter_index, 2)
         panel.deleteLater()
         app.processEvents()
 
