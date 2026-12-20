@@ -1212,6 +1212,50 @@ class SleepyPanelTests(unittest.TestCase):
         panel.deleteLater()
         app.processEvents()
 
+    def test_export_word_keeps_the_chapter_division(self):
+        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+        from unittest.mock import patch
+        from docx import Document
+        from PyQt6.QtWidgets import QApplication
+        import ui.sleepy_dubbing as sleepy_dubbing
+        from ui.pipeline_controller import PipelineController
+        from ui.sleepy_panel import SleepyPanel
+
+        app = QApplication.instance() or QApplication([])
+        panel = SleepyPanel(PipelineController())
+        dubbing = panel._dubbing
+        with tempfile.TemporaryDirectory() as folder:
+            project = create_episode(folder, "Notiziario")
+            panel._project = project
+            dubbing._import_narration(
+                "Cominciamo dalla politica di oggi.\n\n"
+                "Il governo ha presentato un disegno di legge.\n\n"
+                "La chiusura parte dal voto in aula.\n\n"
+                "Il commento finale resta per ultimo."
+            )
+            dubbing._split_chapter_at(3, "Chiusura")
+            dubbing.move_paragraph(4, -1)
+            with patch.object(sleepy_dubbing.QMessageBox, "exec", return_value=0):
+                dubbing.export_word()
+            exported = os.path.join(project, "output", "Notiziario_dubbing.docx")
+            document = Document(exported)
+            self.assertEqual(
+                [(paragraph.style.name, paragraph.text) for paragraph in document.paragraphs],
+                [
+                    ("Heading 1", "Notiziario"),
+                    ("Heading 2", "Chapter 1"),
+                    ("Normal", "Cominciamo dalla politica di oggi."),
+                    ("Normal", "Il governo ha presentato un disegno di legge."),
+                    ("Heading 2", "Chiusura"),
+                    ("Normal", "Il commento finale resta per ultimo."),
+                    ("Normal", "La chiusura parte dal voto in aula."),
+                ],
+            )
+            self.assertEqual(dubbing._chapters[0]["scene_ids"], [1, 2])
+            self.assertEqual(dubbing._chapters[1]["scene_ids"], [4, 3])
+        panel.deleteLater()
+        app.processEvents()
+
     def test_dubbing_chapters_and_paragraph_status(self):
         os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
         import yaml

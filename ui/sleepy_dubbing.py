@@ -675,7 +675,9 @@ class SleepyDubbingTab(QWidget):
         export_text.clicked.connect(self.export_text)
 
         export = QPushButton("📄 Export Word")
-        export.setToolTip("Export all dubbed text to a .docx file in the project output folder")
+        export.setToolTip(
+            "Export all dubbed text to a .docx file, with the chapter titles and paragraph order"
+        )
         export.clicked.connect(self.export_word)
 
         find = QPushButton("🔍 Find")
@@ -2468,9 +2470,13 @@ class SleepyDubbingTab(QWidget):
             "The audio files are output/audio/scene_NNN.mp3 after Dub All or preview."
         )
 
-    def _chapter_export_text(self) -> str:
-        """One document: each chapter title, then that chapter's paragraphs in order."""
-        blocks = []
+    def _chapter_export_parts(self) -> list:
+        """Chapter titles and non-empty paragraphs in chapter reading order.
+
+        Each item is (title, paragraphs). title is None for leftover scenes
+        that are not listed in any chapter.
+        """
+        parts = []
         seen = set()
         chapters = self._chapters or [{"title": "Chapter 1", "scene_ids": list(self._scene_order())}]
         for chapter in chapters:
@@ -2484,10 +2490,7 @@ class SleepyDubbingTab(QWidget):
                 text = editor.toPlainText().strip()
                 if text:
                     paragraphs.append(text)
-            if paragraphs:
-                blocks.append(title + "\n\n" + "\n\n".join(paragraphs))
-            else:
-                blocks.append(title)
+            parts.append((title, paragraphs))
         leftovers = []
         for scene_id in self._scene_order():
             if scene_id in seen:
@@ -2496,12 +2499,24 @@ class SleepyDubbingTab(QWidget):
             if text:
                 leftovers.append(text)
         if leftovers:
-            blocks.append("\n\n".join(leftovers))
+            parts.append((None, leftovers))
+        return parts
+
+    def _chapter_export_text(self) -> str:
+        """One document: each chapter title, then that chapter's paragraphs in order."""
         if not any(
             self._editors[scene_id].toPlainText().strip()
             for scene_id in self._editors
         ):
             return ""
+        blocks = []
+        for title, paragraphs in self._chapter_export_parts():
+            if title is None:
+                blocks.append("\n\n".join(paragraphs))
+            elif paragraphs:
+                blocks.append(title + "\n\n" + "\n\n".join(paragraphs))
+            else:
+                blocks.append(title)
         return "\n\n".join(blocks) + "\n"
 
     def export_word(self) -> None:
@@ -2511,6 +2526,12 @@ class SleepyDubbingTab(QWidget):
             return
         if not self._editors:
             QMessageBox.warning(self, "Nothing to export", "Load scenes in the Dubbing tab first.")
+            return
+        if not any(
+            self._editors[scene_id].toPlainText().strip()
+            for scene_id in self._editors
+        ):
+            QMessageBox.warning(self, "Nothing to export", "The scenes have no text.")
             return
         try:
             from docx import Document
@@ -2526,10 +2547,16 @@ class SleepyDubbingTab(QWidget):
         style = document.styles["Normal"]
         style.font.name = "Calibri"
         style.font.size = Pt(11)
+        heading_color = RGBColor(0x1F, 0x49, 0x7D)
         heading = document.add_heading(os.path.basename(project), level=1)
-        heading.runs[0].font.color.rgb = RGBColor(0x1F, 0x49, 0x7D)
-        for scene_id in sorted(self._editors):
-            document.add_paragraph(self._editors[scene_id].toPlainText().strip())
+        heading.runs[0].font.color.rgb = heading_color
+        for title, paragraphs in self._chapter_export_parts():
+            if title:
+                chapter_heading = document.add_heading(title, level=2)
+                if chapter_heading.runs:
+                    chapter_heading.runs[0].font.color.rgb = heading_color
+            for text in paragraphs:
+                document.add_paragraph(text)
         out_dir = os.path.join(project, "output")
         os.makedirs(out_dir, exist_ok=True)
         out_path = os.path.join(out_dir, f"{os.path.basename(project).replace(' ', '_')}_dubbing.docx")
