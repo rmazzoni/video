@@ -1228,6 +1228,10 @@ class SleepyPanelTests(unittest.TestCase):
             self.assertEqual([chapter["title"] for chapter in dubbing._chapters], ["Chapter 1"])
             self.assertEqual(dubbing._chapter_list.count(), 1)
             self.assertIn("#3B82F6", dubbing._preview_buttons[1].styleSheet())
+            blue_icon = dubbing._preview_buttons[1].icon().pixmap(27, 24).toImage()
+            self.assertFalse(blue_icon.isNull())
+            self.assertEqual(blue_icon.pixelColor(4, 12).name().upper(), "#3B82F6")
+            self.assertEqual(blue_icon.pixelColor(0, 0).name().upper(), "#F0F8FF")
             dubbing._split_chapter_at(3, "Chiusura")
             app.processEvents()
             self.assertEqual(
@@ -1250,6 +1254,8 @@ class SleepyPanelTests(unittest.TestCase):
             dubbing._dirty[3] = False
             dubbing._apply_card_state(3)
             self.assertIn("#22C55E", dubbing._preview_buttons[3].styleSheet())
+            green_icon = dubbing._preview_buttons[3].icon().pixmap(27, 24).toImage()
+            self.assertEqual(green_icon.pixelColor(4, 12).name().upper(), "#22C55E")
             started = []
             dubbing._start_voice = lambda *args, **kwargs: started.append(True)
             dubbing.preview_segment(3)
@@ -1258,6 +1264,9 @@ class SleepyPanelTests(unittest.TestCase):
             dubbing._editors[3].setPlainText(spoken + " changed")
             app.processEvents()
             self.assertIn("#F59E0B", dubbing._preview_buttons[3].styleSheet())
+            orange_icon = dubbing._preview_buttons[3].icon().pixmap(27, 24).toImage()
+            self.assertEqual(orange_icon.pixelColor(4, 12).name().upper(), "#F59E0B")
+            self.assertEqual(dubbing._preview_buttons[3].text(), "")
             self.assertTrue(dubbing.save(quiet=True))
             dubbing.load_from_scenes()
             app.processEvents()

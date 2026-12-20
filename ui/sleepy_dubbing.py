@@ -20,7 +20,10 @@ import yaml
 from PyQt6.QtCore import QEvent, QObject, QSize, Qt, QThread, QTimer, QUrl, pyqtSignal
 from PyQt6.QtGui import (
     QColor,
+    QIcon,
+    QImage,
     QKeySequence,
+    QPixmap,
     QShortcut,
     QSyntaxHighlighter,
     QTextCharFormat,
@@ -80,6 +83,46 @@ _STATUS_TIP = {
     "to_redub": "The text changed after this paragraph was dubbed",
     "dubbed": "Dubbed and up to date",
 }
+_PREVIEW_ICON = Path(__file__).resolve().parent / "icons" / "preview_play.png"
+_PREVIEW_PIXMAPS: dict = {}
+_PREVIEW_SOURCE_FILL = (26, 115, 181)
+_PREVIEW_SOURCE_WHITE = (240, 248, 255)
+
+
+def _preview_pixmap(fill: str) -> QPixmap:
+    """Recolor the sample play icon. The white border and triangle stay white."""
+    cached = _PREVIEW_PIXMAPS.get(fill)
+    if cached is not None:
+        return cached
+    source = QImage(str(_PREVIEW_ICON))
+    if source.isNull():
+        pixmap = QPixmap()
+        _PREVIEW_PIXMAPS[fill] = pixmap
+        return pixmap
+    image = source.convertToFormat(QImage.Format.Format_ARGB32)
+    target = QColor(fill)
+    fill_red, fill_green, fill_blue = _PREVIEW_SOURCE_FILL
+    white_red, white_green, white_blue = _PREVIEW_SOURCE_WHITE
+    span = max(1, white_red - fill_red)
+    for y in range(image.height()):
+        for x in range(image.width()):
+            color = image.pixelColor(x, y)
+            if color.alpha() == 0:
+                continue
+            if color.red() > 200 and color.green() > 200 and color.blue() > 200:
+                continue
+            white_weight = (color.red() - fill_red) / span
+            white_weight = 0.0 if white_weight < 0 else 1.0 if white_weight > 1 else white_weight
+            mixed = QColor(
+                int(target.red() + (white_red - target.red()) * white_weight),
+                int(target.green() + (white_green - target.green()) * white_weight),
+                int(target.blue() + (white_blue - target.blue()) * white_weight),
+                color.alpha(),
+            )
+            image.setPixelColor(x, y, mixed)
+    pixmap = QPixmap.fromImage(image)
+    _PREVIEW_PIXMAPS[fill] = pixmap
+    return pixmap
 _BTN_COLORS = {
     "none": ("#555555", "#444444"),
     "all_stale": ("#c0392b", "#a93226"),
@@ -1146,8 +1189,9 @@ class SleepyDubbingTab(QWidget):
         size_label = QLabel("17px")
         size_label.setFixedWidth(44)
         size_label.setStyleSheet("color:#8E8B90; font-size:12px; background:transparent; border:none;")
-        preview = QPushButton("▶")
+        preview = QPushButton()
         preview.setFixedSize(28, 28)
+        preview.setIconSize(QSize(27, 24))
         preview.setToolTip("Play this paragraph")
         preview.clicked.connect(
             lambda _checked=False, sid=scene_id: (self._select_scene(sid), self.preview_segment(sid))
@@ -1391,7 +1435,10 @@ class SleepyDubbingTab(QWidget):
             f"QWidget#dubCard {{ background:{fill}; border:none; border-radius:6px; }}"
         )
         color = _STATUS_FILL[state]
-        button.setText("⟳" if state == "to_redub" else "▶")
+        button.setProperty("statusFill", color)
+        button.setText("")
+        button.setIcon(QIcon(_preview_pixmap(color)))
+        button.setIconSize(QSize(27, 24))
         if state == "dubbed":
             action = "Click to play the saved audio."
         elif state == "to_redub":
@@ -1400,9 +1447,8 @@ class SleepyDubbingTab(QWidget):
             action = "Click to dub this paragraph and play it."
         button.setToolTip(f"{_STATUS_TIP[state]}. {action}")
         button.setStyleSheet(
-            f"QPushButton {{ background:{color}; color:#FFFFFF; border:none; border-radius:13px; "
-            "font-size:12px; font-weight:bold; "
-            "min-width:26px; max-width:26px; min-height:26px; max-height:26px; padding:0; }}"
+            f"QPushButton {{ background:transparent; color:{color}; border:none; "
+            "min-width:28px; max-width:28px; min-height:28px; max-height:28px; padding:0; }}"
             "QPushButton:hover { border:1px solid #FFFFFF; }"
         )
         tools = self._tool_rows.get(scene_id)
@@ -2518,6 +2564,7 @@ class SleepyDubbingTab(QWidget):
         button = self._preview_buttons.get(scene_id)
         if button is not None:
             button.setEnabled(False)
+            button.setIcon(QIcon())
             button.setText("…")
         self._start_voice([{"id": scene_id, "text": text}], replace=True)
 
@@ -2536,6 +2583,7 @@ class SleepyDubbingTab(QWidget):
         button = self._preview_buttons.get(scene_id)
         if button is not None:
             button.setEnabled(False)
+            button.setIcon(QIcon())
             button.setText("…")
         regen = self._regen_buttons.get(scene_id)
         if regen is not None:
@@ -2653,6 +2701,7 @@ class SleepyDubbingTab(QWidget):
         button = self._preview_buttons.get(scene_id)
         if button is not None:
             button.setEnabled(False)
+            button.setIcon(QIcon())
             button.setText("…")
         self._start_voice([{"id": scene_id, "text": text}], replace=True)
 
