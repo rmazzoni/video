@@ -7,7 +7,9 @@ one paragraph is followed by another.
 from __future__ import annotations
 
 import os
+import shutil
 import subprocess
+import tempfile
 from typing import Dict, List, Sequence
 
 
@@ -67,6 +69,39 @@ def write_gapped_mp3(paths: Sequence[str], dest: str, pause_ms: int) -> None:
         raise RuntimeError("A paragraph gap needs two scenes and a pause.")
     command = gapped_ffmpeg_command(paths, dest, pause_ms)
     result = subprocess.run(command, capture_output=True, text=True)
+    if result.returncode != 0 or not os.path.isfile(dest) or os.path.getsize(dest) == 0:
+        tail = (result.stderr or "")[-1500:]
+        raise RuntimeError(f"Could not join the paragraphs.\n{tail}")
+
+
+def write_joined_mp3(paths: Sequence[str], dest: str, pause_ms: int = 0) -> None:
+    """Write one mp3 from paragraph files, with the paragraph pause between them."""
+    files = [str(path) for path in paths]
+    if not files:
+        raise RuntimeError("No paragraph audio to join.")
+    folder = os.path.dirname(dest)
+    if folder:
+        os.makedirs(folder, exist_ok=True)
+    if len(files) == 1:
+        shutil.copy2(files[0], dest)
+        if not os.path.isfile(dest) or os.path.getsize(dest) == 0:
+            raise RuntimeError(f"Could not write {dest}.")
+        return
+    if paragraph_gap_seconds(pause_ms) > 0:
+        write_gapped_mp3(files, dest, pause_ms)
+        return
+    with tempfile.NamedTemporaryFile(mode="w", suffix=".txt", delete=False, encoding="utf-8") as listing:
+        for path in files:
+            listing.write(f"file '{path.replace(chr(39), chr(39) + chr(92) + chr(39) + chr(39))}'\n")
+        listing_path = listing.name
+    try:
+        result = subprocess.run(
+            ["ffmpeg", "-y", "-f", "concat", "-safe", "0", "-i", listing_path, "-c", "copy", dest],
+            capture_output=True,
+            text=True,
+        )
+    finally:
+        os.unlink(listing_path)
     if result.returncode != 0 or not os.path.isfile(dest) or os.path.getsize(dest) == 0:
         tail = (result.stderr or "")[-1500:]
         raise RuntimeError(f"Could not join the paragraphs.\n{tail}")

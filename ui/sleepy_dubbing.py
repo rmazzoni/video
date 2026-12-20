@@ -299,6 +299,12 @@ def _clock(seconds: float) -> str:
     return f"{minutes:02d}:{secs:02d}"
 
 
+def _chapter_audio_filename(number: int, title: str) -> str:
+    safe = re.sub(r'[<>:"/\\|?*]', "", str(title or "")).strip() or "Chapter"
+    safe = re.sub(r"\s+", "_", safe)
+    return f"{int(number):02d}_{safe}.mp3"
+
+
 def _yaml_entry(existing: dict, scene_id: int) -> dict:
     if not isinstance(existing, dict):
         return {}
@@ -680,6 +686,12 @@ class SleepyDubbingTab(QWidget):
         )
         export.clicked.connect(self.export_word)
 
+        export_audio = QPushButton("Export Audio")
+        export_audio.setToolTip(
+            "Save one audio file per chapter, with the dubbed paragraphs in chapter order"
+        )
+        export_audio.clicked.connect(self.export_audio)
+
         find = QPushButton("🔍 Find")
         find.setToolTip("Open Find / Replace panel  (Ctrl+F)")
         find.setFixedHeight(28)
@@ -701,7 +713,8 @@ class SleepyDubbingTab(QWidget):
 
         self._toolbar = [
             paste, upload, load, self._save_btn, self._all_btn, self._redub_btn,
-            self._redub_one_btn, self._play_btn, export_text, export, find, spell_it, spell_en,
+            self._redub_one_btn, self._play_btn, export_text, export, export_audio,
+            find, spell_it, spell_en,
         ]
         bar.addWidget(paste)
         bar.addWidget(upload)
@@ -715,6 +728,7 @@ class SleepyDubbingTab(QWidget):
         bar.addWidget(self._voice)
         bar.addWidget(export_text)
         bar.addWidget(export)
+        bar.addWidget(export_audio)
         bar.addWidget(find)
         bar.addWidget(spell_it)
         bar.addWidget(spell_en)
@@ -2571,6 +2585,98 @@ class SleepyDubbingTab(QWidget):
         box = QMessageBox(self)
         box.setWindowTitle("Exported")
         box.setText(f"Word file saved to:\n{out_path}")
+        box.setIcon(QMessageBox.Icon.NoIcon)
+        box.exec()
+
+    def _chapter_audio_groups(self) -> list:
+        """Chapters that have spoken text: (number, title, scene ids in chapter order)."""
+        groups = []
+        seen = set()
+        chapters = self._chapters or [{"title": "Chapter 1", "scene_ids": list(self._scene_order())}]
+        for index, chapter in enumerate(chapters, start=1):
+            title = str(chapter.get("title") or "").strip() or "Chapter"
+            scene_ids = []
+            for scene_id in chapter.get("scene_ids") or []:
+                editor = self._editors.get(scene_id)
+                if editor is None:
+                    continue
+                seen.add(scene_id)
+                if editor.toPlainText().strip():
+                    scene_ids.append(scene_id)
+            if scene_ids:
+                groups.append((index, title, scene_ids))
+        leftovers = []
+        for scene_id in self._scene_order():
+            if scene_id in seen:
+                continue
+            editor = self._editors.get(scene_id)
+            if editor is not None and editor.toPlainText().strip():
+                leftovers.append(scene_id)
+        if leftovers:
+            groups.append((len(chapters) + 1, "Other", leftovers))
+        return groups
+
+    def export_audio(self) -> None:
+        project = self.project()
+        if not project:
+            QMessageBox.warning(self, "No project", "Open a project first.")
+            return
+        if not self._editors:
+            QMessageBox.warning(self, "Nothing to export", "Load scenes in the Dubbing tab first.")
+            return
+        groups = self._chapter_audio_groups()
+        if not groups:
+            QMessageBox.warning(self, "Nothing to export", "The scenes have no text.")
+            return
+        missing = []
+        for _number, _title, scene_ids in groups:
+            for scene_id in scene_ids:
+                path = self._audio_path(scene_id)
+                ready = (
+                    self._state(scene_id) == "dubbed"
+                    and path
+                    and os.path.isfile(path)
+                    and os.path.getsize(path) > 0
+                )
+                if not ready:
+                    missing.append(scene_id)
+        if missing:
+            labels = ", ".join(str(scene_id) for scene_id in missing)
+            QMessageBox.warning(
+                self,
+                "Audio not ready",
+                "Dub these paragraphs before exporting the chapter audio:\n" + labels,
+            )
+            return
+        out_dir = os.path.join(project, "output", "chapters")
+        try:
+            os.makedirs(out_dir, exist_ok=True)
+            for name in os.listdir(out_dir):
+                if name.endswith(".mp3"):
+                    os.remove(os.path.join(out_dir, name))
+        except OSError as exc:
+            QMessageBox.warning(self, "Export failed", str(exc))
+            return
+        written = []
+        pause_ms = self._paragraph_pause_ms()
+        try:
+            from narration.paragraph_join import write_joined_mp3
+            for number, title, scene_ids in groups:
+                dest = os.path.join(out_dir, _chapter_audio_filename(number, title))
+                write_joined_mp3(
+                    [self._audio_path(scene_id) for scene_id in scene_ids],
+                    dest,
+                    pause_ms,
+                )
+                written.append(dest)
+        except Exception as exc:
+            QMessageBox.warning(self, "Export failed", str(exc))
+            return
+        self._status.setText(f"Chapter audio saved — {out_dir}")
+        self.host._log("Chapter audio saved:\n" + "\n".join(written))
+        box = QMessageBox(self)
+        box.setWindowTitle("Exported")
+        box.setText("Chapter audio saved to:\n" + "\n".join(written))
         box.setIcon(QMessageBox.Icon.NoIcon)
         box.exec()
 

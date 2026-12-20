@@ -845,6 +845,7 @@ class SleepyPanelTests(unittest.TestCase):
             "Redub Selected",
             "▶ Play",
             "📄 Export Word",
+            "Export Audio",
             "🔍 Find",
             "🇮🇹 IT",
             "🇬🇧 EN",
@@ -1253,6 +1254,75 @@ class SleepyPanelTests(unittest.TestCase):
             )
             self.assertEqual(dubbing._chapters[0]["scene_ids"], [1, 2])
             self.assertEqual(dubbing._chapters[1]["scene_ids"], [4, 3])
+        panel.deleteLater()
+        app.processEvents()
+
+    def test_export_audio_writes_one_file_per_chapter(self):
+        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+        import subprocess
+        from unittest.mock import patch
+        from PyQt6.QtWidgets import QApplication
+        import ui.sleepy_dubbing as sleepy_dubbing
+        from ui.pipeline_controller import PipelineController
+        from ui.sleepy_dubbing import _audio_seconds
+        from ui.sleepy_panel import SleepyPanel
+
+        def _tone(path, seconds):
+            result = subprocess.run(
+                [
+                    "ffmpeg", "-y", "-f", "lavfi",
+                    "-i", f"sine=frequency=440:duration={seconds:.2f}",
+                    "-c:a", "libmp3lame", "-b:a", "192k", path,
+                ],
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(result.returncode, 0, result.stderr[-500:])
+
+        app = QApplication.instance() or QApplication([])
+        panel = SleepyPanel(PipelineController())
+        dubbing = panel._dubbing
+        with tempfile.TemporaryDirectory() as folder:
+            project = create_episode(folder, "Notiziario")
+            panel._project = project
+            dubbing._import_narration(
+                "Cominciamo dalla politica di oggi.\n\n"
+                "Il governo ha presentato un disegno di legge.\n\n"
+                "La chiusura parte dal voto in aula.\n\n"
+                "Il commento finale resta per ultimo."
+            )
+            dubbing._split_chapter_at(3, "Chiusura")
+            dubbing.move_paragraph(4, -1)
+            audio = os.path.join(project, "output", "audio")
+            os.makedirs(audio, exist_ok=True)
+            lengths = {1: 0.30, 2: 0.30, 3: 0.30, 4: 0.80}
+            for scene_id, seconds in lengths.items():
+                _tone(os.path.join(audio, f"scene_{scene_id:03d}.mp3"), seconds)
+                spoken = dubbing._editors[scene_id].toPlainText().strip()
+                dubbing._spoken[scene_id] = spoken
+                dubbing._spoken_voice[scene_id] = "Italian"
+                dubbing._has_record[scene_id] = True
+                dubbing._dirty[scene_id] = False
+            with patch.object(sleepy_dubbing.QMessageBox, "exec", return_value=0):
+                dubbing.export_audio()
+            chapter_dir = os.path.join(project, "output", "chapters")
+            first = os.path.join(chapter_dir, "01_Chapter_1.mp3")
+            second = os.path.join(chapter_dir, "02_Chiusura.mp3")
+            self.assertTrue(os.path.isfile(first))
+            self.assertTrue(os.path.isfile(second))
+            self.assertEqual(
+                sorted(name for name in os.listdir(chapter_dir) if name.endswith(".mp3")),
+                ["01_Chapter_1.mp3", "02_Chiusura.mp3"],
+            )
+            pause = dubbing._paragraph_pause_ms() / 1000.0
+            self.assertAlmostEqual(_audio_seconds(first), 0.30 + pause + 0.30, delta=0.20)
+            self.assertAlmostEqual(_audio_seconds(second), 0.80 + pause + 0.30, delta=0.20)
+            self.assertGreater(_audio_seconds(second), _audio_seconds(first))
+            os.remove(os.path.join(audio, "scene_003.mp3"))
+            with patch.object(sleepy_dubbing.QMessageBox, "warning", return_value=0) as warned:
+                dubbing.export_audio()
+            self.assertTrue(warned.called)
+            self.assertIn("3", warned.call_args[0][2])
         panel.deleteLater()
         app.processEvents()
 

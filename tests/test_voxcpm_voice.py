@@ -16,6 +16,7 @@ from narration.paragraph_join import (
     gapped_ffmpeg_command,
     pause_before_next_ms,
     timings_with_paragraph_gaps,
+    write_joined_mp3,
 )
 from narration.voxcpm_voice import (
     CFG_VALUE,
@@ -344,6 +345,31 @@ class PolishAndPauseTests(unittest.TestCase):
         self.assertEqual(graph.count("apad=pad_dur=0.550"), 2)
         self.assertIn("[2:a]anull", graph)
         self.assertNotIn("[2:a]apad", graph)
+
+    def test_joined_chapter_audio_keeps_one_file_and_the_paragraph_pause(self):
+        import subprocess
+        from ui.sleepy_dubbing import _audio_seconds
+
+        with tempfile.TemporaryDirectory() as folder:
+            first = os.path.join(folder, "a.mp3")
+            second = os.path.join(folder, "b.mp3")
+            for path, seconds in ((first, 0.30), (second, 0.40)):
+                result = subprocess.run(
+                    [
+                        "ffmpeg", "-y", "-f", "lavfi",
+                        "-i", f"sine=frequency=440:duration={seconds:.2f}",
+                        "-c:a", "libmp3lame", "-b:a", "192k", path,
+                    ],
+                    capture_output=True,
+                    text=True,
+                )
+                self.assertEqual(result.returncode, 0, result.stderr[-500:])
+            copied = os.path.join(folder, "one.mp3")
+            write_joined_mp3([first], copied, 550)
+            self.assertAlmostEqual(_audio_seconds(copied), 0.30, delta=0.15)
+            joined = os.path.join(folder, "chapter.mp3")
+            write_joined_mp3([first, second], joined, 550)
+            self.assertAlmostEqual(_audio_seconds(joined), 0.30 + 0.55 + 0.40, delta=0.20)
 
 
 if __name__ == "__main__":
