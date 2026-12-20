@@ -525,6 +525,8 @@ class SleepyDubbingTab(QWidget):
         self._seeds: dict = {}
         self._regen_buttons: dict = {}
         self._merge_buttons: dict = {}
+        self._undo_merge_buttons: dict = {}
+        self._merge_undos: list = []
         self._sent_text: dict = {}
         self._has_record: dict = {}
         self._baseline: dict = {}
@@ -756,8 +758,7 @@ class SleepyDubbingTab(QWidget):
         self._add_chapter_btn.setObjectName("addChapterButton")
         self._add_chapter_btn.setFixedSize(28, 28)
         self._add_chapter_btn.setToolTip(
-            "New chapter. If a later paragraph is selected, that paragraph and "
-            "the ones after it move into the new chapter."
+            "New empty chapter. The paragraphs already in this chapter stay where they are."
         )
         self._add_chapter_btn.clicked.connect(self._prompt_new_chapter)
         self._toolbar.append(self._add_chapter_btn)
@@ -887,12 +888,15 @@ class SleepyDubbingTab(QWidget):
             for button in tools.findChildren(QPushButton):
                 if button.text() in {"Add", "Delete"}:
                     button.setEnabled(not busy)
+        for button in self._undo_merge_buttons.values():
+            button.setEnabled(not busy and bool(self._merge_undos))
         if not busy:
             self._update_dub_btn()
             self._update_save_btn()
 
     def note_project_changed(self) -> None:
         self._loaded_for = ""
+        self._merge_undos = []
         self._clear_cards()
         self._status.setText(
             "Paste or upload the narration. A blank line starts a paragraph. "
@@ -915,6 +919,7 @@ class SleepyDubbingTab(QWidget):
         self._populate_from_disk()
 
     def load_from_scenes(self) -> None:
+        self._merge_undos = []
         scenes_path = self._output("scenes.yaml")
         if not scenes_path or not os.path.isfile(scenes_path):
             QMessageBox.warning(
@@ -963,6 +968,7 @@ class SleepyDubbingTab(QWidget):
         self._seeds = {}
         self._regen_buttons = {}
         self._merge_buttons = {}
+        self._undo_merge_buttons = {}
         self._sent_text = {}
         self._has_record = {}
         self._baseline = {}
@@ -1190,9 +1196,16 @@ class SleepyDubbingTab(QWidget):
             lambda _checked=False, sid=scene_id: self.merge_paragraph_with_next(sid)
         )
         self._merge_buttons[scene_id] = merge_paragraph
+        undo_merge = QPushButton("Undo merge")
+        undo_merge.setFixedHeight(28)
+        undo_merge.setToolTip("Put back the two paragraphs from the last merge")
+        undo_merge.clicked.connect(self.undo_merge)
+        undo_merge.setEnabled(bool(self._merge_undos) and not self._synthesis_busy)
+        self._undo_merge_buttons[scene_id] = undo_merge
         header.addWidget(add_paragraph)
         header.addWidget(delete_paragraph)
         header.addWidget(merge_paragraph)
+        header.addWidget(undo_merge)
 
         editor = QPlainTextEdit()
         editor.setPlainText(dubbed)
@@ -1372,6 +1385,9 @@ class SleepyDubbingTab(QWidget):
                 and order.index(scene_id) < len(order) - 1
                 and not self._synthesis_busy
             )
+        undo_merge = self._undo_merge_buttons.get(scene_id)
+        if undo_merge is not None:
+            undo_merge.setEnabled(bool(self._merge_undos) and not self._synthesis_busy)
         self._update_chapter_marks()
 
     def _chapters_path(self) -> str:
@@ -1558,7 +1574,31 @@ class SleepyDubbingTab(QWidget):
         if not self._editors:
             self._status.setText("Paste or upload the narration before adding a chapter.")
             return
-        self._split_chapter_at(self._selected_sid)
+        suggested = f"Chapter {len(self._chapters) + 1}"
+        title, accepted = QInputDialog.getText(
+            self, "New chapter", "Chapter name:", text=suggested,
+        )
+        if not accepted:
+            return
+        title = title.strip()
+        if not title:
+            return
+        self._add_empty_chapter(title)
+
+    def _add_empty_chapter(self, title: str) -> None:
+        """Insert an empty chapter after the current one. No paragraph moves."""
+        title = str(title or "").strip() or f"Chapter {len(self._chapters) + 1}"
+        if not self._chapters:
+            self._chapters = [{"title": "Chapter 1", "scene_ids": []}]
+        insert = min(self._chapter_index + 1, len(self._chapters))
+        self._chapters.insert(insert, {"title": title, "scene_ids": []})
+        self._chapter_index = insert
+        self._save_chapters()
+        self._refresh_chapter_list()
+        self._show_chapter(self._chapter_index)
+        self._status.setText(
+            f"{title} is empty. Paste or upload narration to add its paragraphs."
+        )
 
     def _split_chapter_at(self, scene_id: int | None, title: str | None = None) -> None:
         if not self._editors:
@@ -1710,6 +1750,11 @@ class SleepyDubbingTab(QWidget):
                     highest = max(highest, int(name[6:-4]))
                 except ValueError:
                     continue
+        for record in self._merge_undos:
+            try:
+                highest = max(highest, int(record.get("next_id")))
+            except (TypeError, ValueError):
+                continue
         return highest + 1
 
     def _store_paragraphs(self, scenes: list) -> list:
@@ -1732,10 +1777,14 @@ class SleepyDubbingTab(QWidget):
         *,
         focus: int,
         select_id: int = None,
+        snapshot: dict = None,
     ) -> None:
         language = self.voice_language()
         kept = [int(scene["id"]) for scene in scenes]
-        snapshot = self._dubbing_snapshot(kept)
+        if snapshot is None:
+            snapshot = self._dubbing_snapshot(kept)
+        else:
+            snapshot = dict(snapshot)
         scenes = self._store_paragraphs(scenes)
         for scene in scenes:
             scene_id = int(scene["id"])
@@ -1836,18 +1885,98 @@ class SleepyDubbingTab(QWidget):
                 focus = index
             chapters.append({"title": chapter["title"], "scene_ids": ids})
         scenes = []
+        next_row = None
         for row in self._current_scene_rows():
             row_id = int(row["id"])
             if row_id == int(next_id):
+                next_row = dict(row)
                 continue
             if row_id == int(scene_id):
                 row = dict(row)
                 row["text"] = merged
             scenes.append(row)
+        audio_bytes = b""
+        audio_path = self._audio_path(next_id)
+        if audio_path and os.path.isfile(audio_path):
+            try:
+                audio_bytes = Path(audio_path).read_bytes()
+            except OSError:
+                audio_bytes = b""
+        record = {
+            "kept_id": int(scene_id),
+            "kept_text": self._editors[scene_id].toPlainText(),
+            "next_id": int(next_id),
+            "next_text": self._editors[next_id].toPlainText(),
+            "next_caption": str((next_row or {}).get("caption") or ""),
+            "dubbing": self._dubbing_snapshot([scene_id, next_id]),
+            "audio": audio_bytes,
+        }
         self._rewrite_paragraphs(
             chapters, scenes, [next_id], focus=focus, select_id=scene_id,
         )
-        self._status.setText(f"Merged paragraph {next_id:03d} into {scene_id:03d}.")
+        self._merge_undos.append(record)
+        for button in self._undo_merge_buttons.values():
+            button.setEnabled(not self._synthesis_busy)
+        self._status.setText(
+            f"Merged paragraph {next_id:03d} into {scene_id:03d}. Undo merge puts both back."
+        )
+
+    def undo_merge(self) -> None:
+        if self._synthesis_busy or not self._merge_undos:
+            self._status.setText("There is no merge to undo.")
+            return
+        record = self._merge_undos[-1]
+        kept_id = int(record["kept_id"])
+        next_id = int(record["next_id"])
+        if kept_id not in self._editors or next_id in self._editors:
+            self._status.setText("That merge can no longer be undone.")
+            return
+        self._merge_undos.pop()
+        scenes = []
+        inserted = False
+        for row in self._current_scene_rows():
+            row_id = int(row["id"])
+            if row_id == kept_id:
+                row = dict(row)
+                row["text"] = str(record.get("kept_text") or "")
+                scenes.append(row)
+                scenes.append({
+                    "id": next_id,
+                    "text": str(record.get("next_text") or ""),
+                    "caption": str(record.get("next_caption") or ""),
+                })
+                inserted = True
+            else:
+                scenes.append(row)
+        if not inserted:
+            self._merge_undos.append(record)
+            self._status.setText("That merge can no longer be undone.")
+            return
+        chapters = []
+        focus = self._chapter_index
+        for index, chapter in enumerate(self._chapters):
+            ids = list(chapter["scene_ids"])
+            if kept_id in ids:
+                ids.insert(ids.index(kept_id) + 1, next_id)
+                focus = index
+            chapters.append({"title": chapter["title"], "scene_ids": ids})
+        audio_bytes = record.get("audio") or b""
+        if audio_bytes:
+            path = self._audio_path(next_id)
+            if path:
+                os.makedirs(os.path.dirname(path), exist_ok=True)
+                Path(path).write_bytes(audio_bytes)
+        snapshot = self._dubbing_snapshot([int(row["id"]) for row in scenes])
+        snapshot.update(record.get("dubbing") or {})
+        self._rewrite_paragraphs(
+            chapters,
+            scenes,
+            [],
+            focus=focus,
+            select_id=kept_id,
+            snapshot=snapshot,
+        )
+        self._status.setText(f"Restored paragraphs {kept_id:03d} and {next_id:03d}.")
 
     def save(self, quiet: bool = False) -> bool:
         path = self._output("dubbing.yaml")

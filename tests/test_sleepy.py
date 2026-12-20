@@ -1380,6 +1380,8 @@ class SleepyPanelTests(unittest.TestCase):
             self.assertIn("Add", labels)
             self.assertIn("Delete", labels)
             self.assertIn("Merge", labels)
+            self.assertIn("Undo merge", labels)
+            self.assertFalse(dubbing._undo_merge_buttons[1].isEnabled())
             dubbing._select_scene(1)
             self.assertFalse(dubbing._tool_rows[1].isHidden())
             self.assertTrue(dubbing._merge_buttons[3].isEnabled() is False)
@@ -1409,6 +1411,142 @@ class SleepyPanelTests(unittest.TestCase):
             dubbing.merge_paragraph_with_next(3)
             self.assertEqual(dubbing._scene_order(), [1, 3])
             self.assertIn("no following paragraph", dubbing._status.text())
+        panel.deleteLater()
+        app.processEvents()
+
+    def test_new_chapter_keeps_the_current_paragraphs(self):
+        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+        import yaml
+        from unittest.mock import patch
+        from PyQt6.QtWidgets import QApplication
+        from ui.pipeline_controller import PipelineController
+        from ui.sleepy_panel import SleepyPanel
+
+        app = QApplication.instance() or QApplication([])
+        panel = SleepyPanel(PipelineController())
+        dubbing = panel._dubbing
+        self.assertIn("stay where they are", dubbing._add_chapter_btn.toolTip())
+        with tempfile.TemporaryDirectory() as folder:
+            os.makedirs(os.path.join(folder, "output", "audio"), exist_ok=True)
+            Path(os.path.join(folder, "output", "scenes.yaml")).write_text(
+                "scenes:\n"
+                "- {id: 1, text: Prima frase.}\n"
+                "- {id: 2, text: Seconda frase.}\n"
+                "- {id: 3, text: Terza frase.}\n",
+                encoding="utf-8",
+            )
+            panel._project = folder
+            dubbing.load_from_scenes()
+            dubbing._select_scene(2)
+            self.assertEqual(dubbing._selected_sid, 2)
+            with patch(
+                "ui.sleepy_dubbing.QInputDialog.getText",
+                return_value=("Nuovo", True),
+            ):
+                dubbing._prompt_new_chapter()
+            self.assertEqual(
+                [chapter["title"] for chapter in dubbing._chapters],
+                ["Chapter 1", "Nuovo"],
+            )
+            self.assertEqual(dubbing._chapters[0]["scene_ids"], [1, 2, 3])
+            self.assertEqual(dubbing._chapters[1]["scene_ids"], [])
+            self.assertEqual(dubbing._editors[1].toPlainText(), "Prima frase.")
+            self.assertEqual(dubbing._editors[2].toPlainText(), "Seconda frase.")
+            self.assertEqual(dubbing._editors[3].toPlainText(), "Terza frase.")
+            self.assertEqual(dubbing._chapter_title.text(), "Nuovo")
+            saved = yaml.safe_load(
+                Path(os.path.join(folder, "output", "chapters.yaml")).read_text(
+                    encoding="utf-8"
+                )
+            )
+            self.assertEqual(saved["chapters"][0]["scene_ids"], [1, 2, 3])
+            self.assertEqual(saved["chapters"][1]["scene_ids"], [])
+            dubbing.load_from_scenes()
+            self.assertEqual(dubbing._chapters[0]["scene_ids"], [1, 2, 3])
+            self.assertEqual(dubbing._chapters[1]["title"], "Nuovo")
+            self.assertEqual(dubbing._chapters[1]["scene_ids"], [])
+            self.assertEqual(dubbing._scene_order(), [1, 2, 3])
+        panel.deleteLater()
+        app.processEvents()
+
+    def test_undo_merge_restores_both_paragraphs_and_audio(self):
+        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+        import yaml
+        from PyQt6.QtWidgets import QApplication
+        from ui.pipeline_controller import PipelineController
+        from ui.sleepy_panel import SleepyPanel
+
+        app = QApplication.instance() or QApplication([])
+        panel = SleepyPanel(PipelineController())
+        dubbing = panel._dubbing
+        with tempfile.TemporaryDirectory() as folder:
+            audio = os.path.join(folder, "output", "audio")
+            os.makedirs(audio, exist_ok=True)
+            Path(os.path.join(folder, "output", "scenes.yaml")).write_text(
+                "scenes:\n"
+                "- {id: 1, text: Prima frase.}\n"
+                "- {id: 2, text: Seconda frase.}\n"
+                "- {id: 3, text: Terza frase.}\n",
+                encoding="utf-8",
+            )
+            Path(os.path.join(audio, "scene_001.mp3")).write_bytes(b"first-audio")
+            Path(os.path.join(audio, "scene_002.mp3")).write_bytes(b"second-audio")
+            Path(os.path.join(folder, "output", "dubbing.yaml")).write_text(
+                "1:\n"
+                "  original: Prima frase.\n"
+                "  dubbed: Prima frase.\n"
+                "  spoken: Prima frase.\n"
+                "  spoken_voice: Italian\n"
+                "2:\n"
+                "  original: Seconda frase.\n"
+                "  dubbed: Seconda frase.\n"
+                "  spoken: Seconda frase.\n"
+                "  spoken_voice: Italian\n"
+                "  seed: 17\n",
+                encoding="utf-8",
+            )
+            panel._project = folder
+            dubbing.load_from_scenes()
+            dubbing._select_scene(1)
+            self.assertFalse(dubbing._undo_merge_buttons[1].isEnabled())
+            dubbing.merge_paragraph_with_next(1)
+            self.assertEqual(dubbing._scene_order(), [1, 3])
+            self.assertEqual(
+                dubbing._editors[1].toPlainText().strip(),
+                "Prima frase. Seconda frase.",
+            )
+            self.assertNotIn(2, dubbing._editors)
+            self.assertFalse(os.path.isfile(os.path.join(audio, "scene_002.mp3")))
+            self.assertTrue(dubbing._undo_merge_buttons[1].isEnabled())
+            dubbing.add_paragraph_after(1)
+            self.assertEqual(dubbing._scene_order(), [1, 4, 3])
+            self.assertNotIn(2, dubbing._editors)
+            dubbing.delete_paragraph(4)
+            self.assertEqual(dubbing._scene_order(), [1, 3])
+            dubbing.undo_merge()
+            self.assertEqual(dubbing._scene_order(), [1, 2, 3])
+            self.assertEqual(dubbing._editors[1].toPlainText().strip(), "Prima frase.")
+            self.assertEqual(dubbing._editors[2].toPlainText().strip(), "Seconda frase.")
+            self.assertEqual(dubbing._editors[3].toPlainText().strip(), "Terza frase.")
+            self.assertEqual(
+                Path(os.path.join(audio, "scene_002.mp3")).read_bytes(),
+                b"second-audio",
+            )
+            self.assertEqual(dubbing._spoken.get(2), "Seconda frase.")
+            self.assertEqual(dubbing._seeds.get(2), 17)
+            self.assertFalse(dubbing._undo_merge_buttons[1].isEnabled())
+            saved = yaml.safe_load(
+                Path(os.path.join(folder, "output", "scenes.yaml")).read_text(
+                    encoding="utf-8"
+                )
+            )
+            self.assertEqual([row["id"] for row in saved["scenes"]], [1, 2, 3])
+            self.assertEqual(saved["scenes"][0]["text"], "Prima frase.")
+            self.assertEqual(saved["scenes"][1]["text"], "Seconda frase.")
+            dubbing.load_from_scenes()
+            self.assertEqual(dubbing._scene_order(), [1, 2, 3])
+            self.assertEqual(dubbing._editors[2].toPlainText().strip(), "Seconda frase.")
+            self.assertTrue(os.path.isfile(os.path.join(audio, "scene_002.mp3")))
         panel.deleteLater()
         app.processEvents()
 
