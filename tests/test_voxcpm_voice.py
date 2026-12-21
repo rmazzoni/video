@@ -23,6 +23,7 @@ from narration.voxcpm_voice import (
     LORA_DIR,
     MODEL_DIR,
     POLISH_FILTER,
+    polish_apply_filter,
     REF_TEXT,
     REF_WAV,
     SEED,
@@ -351,11 +352,38 @@ class PolishAndPauseTests(unittest.TestCase):
         self.assertIn("highpass=f=80", POLISH_FILTER)
         self.assertIn("equalizer=f=4000:t=q:w=1.2:g=2.5", POLISH_FILTER)
         self.assertIn("treble=g=1.5:f=10000", POLISH_FILTER)
+        self.assertIn(
+            "acompressor=threshold=-18dB:ratio=3:attack=10:release=120:knee=4",
+            POLISH_FILTER,
+        )
         self.assertIn("loudnorm=I=-15:TP=-1.5:LRA=9", POLISH_FILTER)
+        self.assertLess(POLISH_FILTER.index("highpass=f=80"), POLISH_FILTER.index("acompressor="))
+        self.assertLess(POLISH_FILTER.index("treble=g=1.5:f=10000"), POLISH_FILTER.index("acompressor="))
+        self.assertLess(POLISH_FILTER.index("acompressor="), POLISH_FILTER.index("loudnorm="))
+        from narration.voxcpm_voice import polish_audio_file
+        self.assertTrue(callable(polish_audio_file))
         polished = mp3_ffmpeg_args("in.wav", "out.mp3", polish=True)
         raw = mp3_ffmpeg_args("in.wav", "out.mp3", polish=False)
         self.assertIn(POLISH_FILTER, polished)
+        measured = polish_apply_filter({
+            "input_i": "-18.32",
+            "input_tp": "-1.76",
+            "input_lra": "0.00",
+            "input_thresh": "-28.40",
+            "target_offset": "0.31",
+        })
+        self.assertIn("measured_I=-18.32", measured)
+        self.assertIn("linear=true", measured)
+        self.assertIn(measured, mp3_ffmpeg_args("in.wav", "out.mp3", polish=True, measurements={
+            "input_i": "-18.32",
+            "input_tp": "-1.76",
+            "input_lra": "0.00",
+            "input_thresh": "-28.40",
+            "target_offset": "0.31",
+        }))
         self.assertNotIn("loudnorm", raw)
+        self.assertNotIn("acompressor", raw)
+        self.assertNotIn("highpass", raw)
         self.assertNotIn("-af", raw)
 
     def test_paragraph_gap_is_between_scenes_and_not_after_the_last(self):

@@ -90,9 +90,11 @@ class SeedContractTests(unittest.TestCase):
         self.assertNotIn("seed_offsets = [-1, 0, 1]", source)
 
     def test_main_loudness_default_stays_and_sleepy_uses_the_series_target(self):
-        self.assertEqual(configured_loudness({}), (-17.0, -1.0))
+        self.assertEqual(configured_loudness({}), (-15.0, -1.5))
         config = sleepy_pipeline_config(7, "rome_softly_ch01")
-        self.assertEqual(configured_loudness(config), (-20.0, -3.0))
+        self.assertEqual(configured_loudness(config), (-15.0, -1.5))
+        sleepy = sleepy_pipeline_config(7, "rome_softly_ch01", mix_loudness_preset="sleepy")
+        self.assertEqual(configured_loudness(sleepy), (-20.0, -3.0))
         self.assertEqual(config["seed_offsets"], [0])
         self.assertEqual(config["enabled_image_models"], ["hidream"])
         self.assertEqual(config["visual_style"], "rome_softly")
@@ -883,6 +885,16 @@ class SleepyPanelTests(unittest.TestCase):
         self.assertEqual(panel._vox_max_words.value(), int(panel._prefs["vox_max_words"]))
         self.assertEqual(panel._vox_polish.text(), "Voice polish (EQ + loudness)")
         self.assertEqual(panel._vox_polish.isChecked(), bool(panel._prefs["voice_polish"]))
+        self.assertEqual(panel._mix_loudness.currentData(), panel._prefs["mix_loudness_preset"])
+        self.assertIn("Mix loudness:", voice_labels)
+        self.assertEqual(
+            configured_loudness(panel._pipeline_config()),
+            (-15.0, -1.5) if panel._prefs["mix_loudness_preset"] == "news" else (-20.0, -3.0),
+        )
+        self.assertIn(
+            f"{configured_loudness(panel._pipeline_config())[0]:g} LUFS",
+            panel._mix_note.text(),
+        )
         voice_buttons = [button.text() for button in voice_page.findChildren(QPushButton)]
         self.assertIn("Pronunciation glossary", voice_buttons)
         self.assertEqual(dubbing._chunk_words, int(panel._prefs["vox_max_words"]))
@@ -2086,6 +2098,14 @@ class VoiceReferenceTests(unittest.TestCase):
             self.assertFalse(panel._vox_max_words.isEnabled())
             panel._dubbing.set_busy(False)
             self.assertTrue(panel._vox_max_words.isEnabled())
+            panel._mix_loudness.setCurrentIndex(panel._mix_loudness.findData("sleepy"))
+            self.assertEqual(panel._prefs["mix_loudness_preset"], "sleepy")
+            self.assertEqual(configured_loudness(panel._pipeline_config()), (-20.0, -3.0))
+            self.assertIn("-20 LUFS", panel._mix_note.text())
+            saved_mix = load_app_prefs(folder)
+            self.assertEqual(saved_mix["mix_loudness_preset"], "sleepy")
+            panel._mix_loudness.setCurrentIndex(panel._mix_loudness.findData("news"))
+            self.assertEqual(configured_loudness(panel._pipeline_config()), (-15.0, -1.5))
         panel.deleteLater()
         app.processEvents()
 
@@ -2099,8 +2119,10 @@ class VoiceReferenceTests(unittest.TestCase):
             self.assertEqual(loaded["vox_sentence_pause_ms"], 280)
             self.assertEqual(loaded["paragraph_pause_ms"], 550)
             self.assertIs(loaded["voice_polish"], True)
+            self.assertEqual(loaded["mix_loudness_preset"], "news")
             loaded["vox_cfg"] = 2.4
             loaded["vox_steps"] = 20
+            loaded["mix_loudness_preset"] = "sleepy"
             save_app_prefs(folder, loaded)
             again = load_app_prefs(folder)
             self.assertEqual(again["vox_cfg"], 2.4)
@@ -2110,6 +2132,7 @@ class VoiceReferenceTests(unittest.TestCase):
             self.assertEqual(again["vox_sentence_pause_ms"], 280)
             self.assertEqual(again["paragraph_pause_ms"], 550)
             self.assertIs(again["voice_polish"], True)
+            self.assertEqual(again["mix_loudness_preset"], "sleepy")
 
 
 if __name__ == "__main__":

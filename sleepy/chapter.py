@@ -27,12 +27,19 @@ HIDREAM_STEPS = 28
 HIDREAM_GUIDANCE = 1.5
 HIDREAM_SHIFT = 6.0
 MIN_SCENE_CHARS = 20
-# Main's finished mix is left at the value final_video already used.
-MAIN_TARGET_LUFS = -17.0
-MAIN_TRUE_PEAK_DB = -1.0
+# Main's finished mix, used when settings.yaml has no loudness keys.
+MAIN_TARGET_LUFS = -15.0
+MAIN_TRUE_PEAK_DB = -1.5
+# News mix for MazzoniNews and the Clone tab default.
+NEWS_TARGET_LUFS = -15.0
+NEWS_TRUE_PEAK_DB = -1.5
 # Series mix for a Sleepy final only.
 SLEEPY_TARGET_LUFS = -20.0
 SLEEPY_TRUE_PEAK_DB = -3.0
+MIX_LOUDNESS_PRESETS = {
+    "news": (NEWS_TARGET_LUFS, NEWS_TRUE_PEAK_DB),
+    "sleepy": (SLEEPY_TARGET_LUFS, SLEEPY_TRUE_PEAK_DB),
+}
 
 DEFAULT_EPISODE = {
     "seed": 42,
@@ -58,6 +65,7 @@ DEFAULT_APP_PREFS = {
     "vox_sentence_pause_ms": 280,
     "paragraph_pause_ms": 550,
     "voice_polish": True,
+    "mix_loudness_preset": "news",
 }
 
 _REFERENCE_FIELDS = {
@@ -478,12 +486,24 @@ def create_episode(
     return project
 
 
+def normalize_mix_loudness_preset(value) -> str:
+    text = str(value or "").strip().lower()
+    if text in MIX_LOUDNESS_PRESETS:
+        return text
+    return "news"
+
+
+def mix_loudness_targets(preset: str = "news") -> tuple:
+    return MIX_LOUDNESS_PRESETS[normalize_mix_loudness_preset(preset)]
+
+
 def load_app_prefs(config_dir: str) -> dict:
     loaded = _read_yaml(app_prefs_path(config_dir))
     prefs = dict(DEFAULT_APP_PREFS)
     prefs.update({key: loaded.get(key, prefs[key]) for key in prefs})
     recent = loaded.get("recent", [])
     prefs["recent"] = [path for path in recent if isinstance(path, str)] if isinstance(recent, list) else []
+    prefs["mix_loudness_preset"] = normalize_mix_loudness_preset(prefs.get("mix_loudness_preset"))
     _adopt_legacy_reference(prefs)
     return prefs
 
@@ -496,6 +516,7 @@ def save_app_prefs(config_dir: str, prefs: dict) -> None:
         if isinstance(path, str) and path not in recent:
             recent.append(path)
     merged["recent"] = recent[:8]
+    merged["mix_loudness_preset"] = normalize_mix_loudness_preset(merged.get("mix_loudness_preset"))
     _write_yaml(app_prefs_path(config_dir), merged)
 
 
@@ -1140,6 +1161,7 @@ def sleepy_pipeline_config(
     scene_id: int = 0,
     beat: int = 0,
     paragraph_pause_ms: int = 550,
+    mix_loudness_preset: str = "news",
 ) -> dict:
     """extra_config for a Sleepy run. This is not saved into Main settings.
 
@@ -1147,6 +1169,7 @@ def sleepy_pipeline_config(
     """
     scene_id = int(scene_id or 0)
     beat = int(beat or 0)
+    target_lufs, true_peak_db = mix_loudness_targets(mix_loudness_preset)
     return {
         "visual_style": "rome_softly",
         "style_preset": "illustration",
@@ -1165,8 +1188,8 @@ def sleepy_pipeline_config(
         "clip_engine": "ken_burns",
         "ken_burns_motion": "sleepy",
         "project_profile_key": profile_key or DEFAULT_PROFILE_KEY,
-        "final_target_lufs": SLEEPY_TARGET_LUFS,
-        "final_true_peak_db": SLEEPY_TRUE_PEAK_DB,
+        "final_target_lufs": target_lufs,
+        "final_true_peak_db": true_peak_db,
         "lightbox_scene_id": scene_id,
         "lightbox_beat_index": beat,
         "lightbox_model_key": "hidream" if scene_id else "",

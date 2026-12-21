@@ -58,7 +58,9 @@ from sleepy.chapter import (
     load_scenes,
     load_stills,
     narration_path,
+    mix_loudness_targets,
     normalize_language,
+    normalize_mix_loudness_preset,
     parse_image_script,
     prompts_missing,
     publish_scenes,
@@ -810,13 +812,35 @@ class SleepyPanel(QWidget):
 
         self._vox_polish = QCheckBox("Voice polish (EQ + loudness)")
         self._vox_polish.setToolTip(
-            "High-pass at 80 Hz, a light presence lift, and -15 LUFS on each Italian paragraph."
+            "High-pass at 80 Hz, a light presence lift, a gentle compressor, "
+            "and -15 LUFS on each Italian paragraph."
         )
         self._vox_polish.blockSignals(True)
         self._vox_polish.setChecked(_pref_bool("voice_polish", True))
         self._vox_polish.blockSignals(False)
         self._vox_polish.toggled.connect(self._on_vox_render_changed)
         layout.addWidget(self._vox_polish)
+
+        mix_row = QHBoxLayout()
+        mix_row.addWidget(QLabel("Mix loudness:"))
+        self._mix_loudness = QComboBox()
+        self._mix_loudness.setFixedHeight(28)
+        self._mix_loudness.addItem("News  −15 LUFS / −1.5 dBTP", "news")
+        self._mix_loudness.addItem("Sleepy  −20 LUFS / −3 dBTP", "sleepy")
+        self._mix_loudness.setToolTip(
+            "News is the MazzoniNews mix. Sleepy keeps the quieter series target."
+        )
+        preset = normalize_mix_loudness_preset(self._prefs.get("mix_loudness_preset", "news"))
+        self._mix_loudness.blockSignals(True)
+        index = self._mix_loudness.findData(preset)
+        self._mix_loudness.setCurrentIndex(index if index >= 0 else 0)
+        self._mix_loudness.blockSignals(False)
+        self._mix_loudness.currentIndexChanged.connect(self._on_mix_loudness_changed)
+        mix_row.addWidget(self._mix_loudness)
+        self._mix_note = QLabel("")
+        mix_row.addWidget(self._mix_note, 1)
+        layout.addLayout(mix_row)
+        self._refresh_final_note()
 
         glossary_row = QHBoxLayout()
         self._glossary_button = QPushButton("Pronunciation glossary")
@@ -888,14 +912,10 @@ class SleepyPanel(QWidget):
         page = QWidget()
         layout = QVBoxLayout(page)
         layout.addWidget(self._heading("Final video"))
-        note = QLabel(
-            "Each still drifts for the whole scene: a slow pan and zoom of about 3–5%, "
-            "so the picture keeps moving and the phone display stays awake. "
-            "The finished mix is −20 LUFS with true peak −3 dBTP. "
-            "Only the single-seed stills are edited in."
-        )
-        note.setWordWrap(True)
-        layout.addWidget(note)
+        self._final_note = QLabel("")
+        self._final_note.setWordWrap(True)
+        layout.addWidget(self._final_note)
+        self._refresh_final_note()
         self._final_path = QLabel("Open an episode to see the final video path.")
         self._final_path.setWordWrap(True)
         self._final_path.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
@@ -932,6 +952,8 @@ class SleepyPanel(QWidget):
         if hasattr(self, "_prompt"):
             self._prompt.setReadOnly(busy)
         self._language.setEnabled(not busy)
+        if hasattr(self, "_mix_loudness"):
+            self._mix_loudness.setEnabled(not busy)
 
     def _require_project(self) -> bool:
         if self._project and is_sleepy_project(self._project):
@@ -1003,6 +1025,28 @@ class SleepyPanel(QWidget):
 
         path = os.path.join(str(VOICE_SCRIPTS), "pronunciation_glossary.json")
         _PronunciationGlossaryDialog(path, self).exec()
+
+    def _refresh_final_note(self) -> None:
+        preset = "news"
+        if hasattr(self, "_mix_loudness"):
+            preset = normalize_mix_loudness_preset(self._mix_loudness.currentData())
+        target_lufs, true_peak_db = mix_loudness_targets(preset)
+        summary = f"{target_lufs:g} LUFS / {true_peak_db:g} dBTP"
+        if hasattr(self, "_mix_note"):
+            self._mix_note.setText(summary)
+        if hasattr(self, "_final_note"):
+            self._final_note.setText(
+                "Each still drifts for the whole scene: a slow pan and zoom of about 3–5%, "
+                "so the picture keeps moving and the phone display stays awake. "
+                f"The finished mix is {target_lufs:g} LUFS with true peak {true_peak_db:g} dBTP. "
+                "Only the single-seed stills are edited in."
+            )
+
+    def _on_mix_loudness_changed(self, *_args) -> None:
+        preset = normalize_mix_loudness_preset(self._mix_loudness.currentData())
+        self._prefs["mix_loudness_preset"] = preset
+        self._refresh_final_note()
+        save_app_prefs(self._config_dir, self._prefs)
 
     def _on_vox_render_changed(self, *_args) -> None:
         self._save_voice_prefs()
@@ -1437,6 +1481,11 @@ class SleepyPanel(QWidget):
         self._rebuild_still_list()
 
     def _pipeline_config(self, replace: bool = False, scene_id: int = 0, beat: int = 0) -> dict:
+        preset = "news"
+        if hasattr(self, "_mix_loudness"):
+            preset = normalize_mix_loudness_preset(self._mix_loudness.currentData())
+        else:
+            preset = normalize_mix_loudness_preset(self._prefs.get("mix_loudness_preset", "news"))
         return sleepy_pipeline_config(
             int(self._seed.value()),
             self._profile_key(),
@@ -1444,6 +1493,7 @@ class SleepyPanel(QWidget):
             scene_id=scene_id,
             beat=beat,
             paragraph_pause_ms=int(self._vox_pause.value()),
+            mix_loudness_preset=preset,
         )
 
     def _on_inner_tab(self, index: int) -> None:

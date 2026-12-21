@@ -41,14 +41,15 @@ def _measurement_json(stderr: str) -> Dict[str, str]:
 def configured_loudness(config: Optional[dict] = None):
     """Loudness for the finished mix.
 
-    The pipeline's existing final is -17 LUFS / -1 dBTP when the keys are
-    absent. A Sleepy run passes its own targets and does not change this
-    default.
+    The pipeline's existing final is -15 LUFS / -1.5 dBTP when the keys are
+    absent. A Clone or Sleepy run passes its own targets and does not change
+    this default. settings.yaml can still set final_target_lufs and
+    final_true_peak_db.
     """
     data = config or {}
     return (
-        float(data.get("final_target_lufs", -17.0)),
-        float(data.get("final_true_peak_db", -1.0)),
+        float(data.get("final_target_lufs", -15.0)),
+        float(data.get("final_true_peak_db", -1.5)),
     )
 
 

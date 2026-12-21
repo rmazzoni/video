@@ -44,15 +44,20 @@ CFG_VALUE = 2.0
 STEPS = 15
 SEED = 1234
 
-# One ffmpeg pass on the stitched paragraph: clear the mud, lift the
-# presence, and bring the paragraph to YouTube loudness. Off leaves the
-# raw recording.
-POLISH_FILTER = (
+# Clear the mud, lift the presence, tame short-line peaks, then bring the
+# paragraph to -15 LUFS. Off leaves the raw recording.
+POLISH_PREFILTER = (
     "highpass=f=80,"
     "equalizer=f=4000:t=q:w=1.2:g=2.5,"
     "treble=g=1.5:f=10000,"
-    "loudnorm=I=-15:TP=-1.5:LRA=9"
+    "acompressor=threshold=-18dB:ratio=3:attack=10:release=120:knee=4"
 )
+POLISH_LOUDNORM = "loudnorm=I=-15:TP=-1.5:LRA=9"
+POLISH_FILTER = f"{POLISH_PREFILTER},{POLISH_LOUDNORM}"
+POLISH_TARGET_LUFS = -15.0
+POLISH_TARGET_TP = -1.5
+POLISH_LIMIT_DB = -1.7
+POLISH_LIMIT = 10 ** (POLISH_LIMIT_DB / 20.0)
 
 VOICE_PYTHON = Path(r"D:\voice\venv\Scripts\python.exe")
 VOX_SRC = Path(r"D:\voice\VoxCPM\src")
@@ -276,19 +281,173 @@ def _ffmpeg(args: List[str], failure: str) -> None:
         raise RuntimeError(f"{failure}\n{tail}")
 
 
-def mp3_ffmpeg_args(wav_path: str, mp3_path: str, polish: bool = False) -> List[str]:
+def _loudnorm_json(stderr: str) -> dict:
+    start = (stderr or "").rfind("{")
+    end = (stderr or "").rfind("}")
+    if start < 0 or end < start:
+        raise RuntimeError("FFmpeg did not return loudness measurements")
+    values = json.loads(stderr[start:end + 1])
+    required = {"input_i", "input_tp", "input_lra", "input_thresh", "target_offset"}
+    if not required.issubset(values):
+        raise RuntimeError("FFmpeg returned incomplete loudness measurements")
+    return {key: str(values[key]) for key in required}
+
+
+def measure_loudness(audio_path: str, prefilter: str = "") -> dict:
+    filters = f"{prefilter},{POLISH_LOUDNORM}" if prefilter else POLISH_LOUDNORM
+    result = subprocess.run(
+        [
+            "ffmpeg", "-hide_banner", "-nostats", "-i", audio_path,
+            "-af", f"{filters}:print_format=json",
+            "-f", "null", "-",
+        ],
+        capture_output=True,
+        text=True,
+    )
+    if result.returncode != 0:
+        tail = (result.stderr or "")[-1500:]
+        raise RuntimeError(f"Could not measure paragraph loudness:\n{tail}")
+    return _loudnorm_json(result.stderr)
+
+
+def measure_polish_loudness(audio_path: str) -> dict:
+    return measure_loudness(audio_path, POLISH_PREFILTER)
+
+
+def polish_loudnorm_filter(measurements: Optional[dict] = None) -> str:
+    if not measurements:
+        return POLISH_LOUDNORM
+    return (
+        f"{POLISH_LOUDNORM}:"
+        f"measured_I={measurements['input_i']}:"
+        f"measured_TP={measurements['input_tp']}:"
+        f"measured_LRA={measurements['input_lra']}:"
+        f"measured_thresh={measurements['input_thresh']}:"
+        f"offset={measurements['target_offset']}:"
+        "linear=true:print_format=summary"
+    )
+
+
+def polish_apply_filter(measurements: Optional[dict] = None) -> str:
+    if not measurements:
+        return POLISH_FILTER
+    return f"{POLISH_PREFILTER},{polish_loudnorm_filter(measurements)}"
+
+
+def mp3_ffmpeg_args(
+    wav_path: str,
+    mp3_path: str,
+    polish: bool = False,
+    measurements: Optional[dict] = None,
+) -> List[str]:
     command = ["ffmpeg", "-y", "-i", wav_path]
     if polish:
-        command.extend(["-af", POLISH_FILTER])
+        command.extend(["-af", polish_apply_filter(measurements)])
     command.extend(["-c:a", "libmp3lame", "-b:a", "192k", mp3_path])
     return command
 
 
+def _peak_level(src_path: str, dest_path: str) -> str:
+    current = src_path
+    temps = []
+    try:
+        for _step in range(4):
+            measured = measure_loudness(current)
+            loud_i = float(measured["input_i"])
+            true_peak = float(measured["input_tp"])
+            if abs(loud_i - POLISH_TARGET_LUFS) <= 0.5 and true_peak <= POLISH_TARGET_TP:
+                break
+            gain = POLISH_TARGET_LUFS - loud_i
+            handle, nxt = tempfile.mkstemp(suffix=".wav", dir=os.path.dirname(dest_path) or None)
+            os.close(handle)
+            temps.append(nxt)
+            _ffmpeg(
+                [
+                    "ffmpeg", "-y", "-i", current,
+                    "-af",
+                    (
+                        f"volume={gain:.2f}dB,"
+                        f"alimiter=limit={POLISH_LIMIT:.4f}:attack=5:release=50:level=disabled"
+                    ),
+                    nxt,
+                ],
+                "Could not level paragraph peaks:",
+            )
+            current = nxt
+        if current != dest_path:
+            _ffmpeg(["ffmpeg", "-y", "-i", current, dest_path], "Could not write the leveled paragraph:")
+        return dest_path
+    finally:
+        for path in temps:
+            if path != dest_path and os.path.isfile(path):
+                try:
+                    os.remove(path)
+                except OSError:
+                    pass
+
+
+def polish_audio_file(src_path: str, dest_path: str) -> None:
+    folder = os.path.dirname(dest_path)
+    if folder:
+        os.makedirs(folder, exist_ok=True)
+    temps = []
+    try:
+        handle, pre_path = tempfile.mkstemp(suffix=".wav", dir=folder or None)
+        os.close(handle)
+        temps.append(pre_path)
+        _ffmpeg(
+            ["ffmpeg", "-y", "-i", src_path, "-af", POLISH_PREFILTER, pre_path],
+            "Could not polish the Italian paragraph:",
+        )
+        handle, leveled_path = tempfile.mkstemp(suffix=".wav", dir=folder or None)
+        os.close(handle)
+        temps.append(leveled_path)
+        _peak_level(pre_path, leveled_path)
+        measurements = measure_loudness(leveled_path)
+        handle, norm_path = tempfile.mkstemp(suffix=".wav", dir=folder or None)
+        os.close(handle)
+        temps.append(norm_path)
+        _ffmpeg(
+            [
+                "ffmpeg", "-y", "-i", leveled_path,
+                "-af", polish_loudnorm_filter(measurements),
+                norm_path,
+            ],
+            "Could not polish the Italian paragraph:",
+        )
+        _ffmpeg(
+            ["ffmpeg", "-y", "-i", norm_path, "-c:a", "libmp3lame", "-b:a", "192k", dest_path],
+            "Could not polish the Italian paragraph:",
+        )
+    except (RuntimeError, ValueError, json.JSONDecodeError, OSError):
+        measurements = None
+        try:
+            measurements = measure_polish_loudness(src_path)
+        except (RuntimeError, ValueError, json.JSONDecodeError):
+            measurements = None
+        _ffmpeg(
+            mp3_ffmpeg_args(src_path, dest_path, True, measurements),
+            "Could not polish the Italian paragraph:",
+        )
+    finally:
+        for path in temps:
+            if os.path.isfile(path):
+                try:
+                    os.remove(path)
+                except OSError:
+                    pass
+    if not os.path.isfile(dest_path) or os.path.getsize(dest_path) == 0:
+        raise RuntimeError("Could not polish the Italian paragraph.")
+
+
 def _wav_to_mp3(wav_path: str, mp3_path: str, rate: str, polish: bool = False) -> None:
-    _ffmpeg(
-        mp3_ffmpeg_args(wav_path, mp3_path, polish),
-        "Could not convert the Italian voice to MP3:",
-    )
+    if polish:
+        polish_audio_file(wav_path, mp3_path)
+    else:
+        _ffmpeg(
+            mp3_ffmpeg_args(wav_path, mp3_path, False),
+            "Could not convert the Italian voice to MP3:",
+        )
     if not os.path.isfile(mp3_path) or os.path.getsize(mp3_path) == 0:
         raise RuntimeError("Could not convert the Italian voice to MP3.")
     factor = rate_factor(rate)
