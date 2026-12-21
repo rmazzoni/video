@@ -51,7 +51,7 @@ POLISH_FILTER = (
     "highpass=f=80,"
     "equalizer=f=4000:t=q:w=1.2:g=2.5,"
     "treble=g=1.5:f=10000,"
-    "loudnorm=I=-16:TP=-1.5:LRA=9"
+    "loudnorm=I=-15:TP=-1.5:LRA=9"
 )
 
 VOICE_PYTHON = Path(r"D:\voice\venv\Scripts\python.exe")

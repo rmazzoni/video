@@ -322,7 +322,7 @@ class PolishAndPauseTests(unittest.TestCase):
         self.assertIn("highpass=f=80", POLISH_FILTER)
         self.assertIn("equalizer=f=4000:t=q:w=1.2:g=2.5", POLISH_FILTER)
         self.assertIn("treble=g=1.5:f=10000", POLISH_FILTER)
-        self.assertIn("loudnorm=I=-16:TP=-1.5:LRA=9", POLISH_FILTER)
+        self.assertIn("loudnorm=I=-15:TP=-1.5:LRA=9", POLISH_FILTER)
         polished = mp3_ffmpeg_args("in.wav", "out.mp3", polish=True)
         raw = mp3_ffmpeg_args("in.wav", "out.mp3", polish=False)
         self.assertIn(POLISH_FILTER, polished)
