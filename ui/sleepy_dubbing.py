@@ -1466,7 +1466,7 @@ class SleepyDubbingTab(QWidget):
         button.setToolTip(f"{_STATUS_TIP[state]}. {action}")
         button.setStyleSheet(
             f"QPushButton {{ background:transparent; color:{color}; border:none; "
-            "min-width:28px; max-width:28px; min-height:28px; max-height:28px; padding:0; }}"
+            "min-width:28px; max-width:28px; min-height:28px; max-height:28px; padding:0; }"
             "QPushButton:hover { border:1px solid #FFFFFF; }"
         )
         tools = self._tool_rows.get(scene_id)

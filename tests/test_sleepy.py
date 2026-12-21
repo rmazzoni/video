@@ -1377,11 +1377,25 @@ class SleepyPanelTests(unittest.TestCase):
                 encoding="utf-8",
             )
             panel._project = folder
-            dubbing.load_from_scenes()
-            app.processEvents()
+            from PyQt6.QtCore import qInstallMessageHandler
+            parse_errors = []
+
+            def _capture_style_error(mode, context, message):
+                if "parse stylesheet" in str(message).lower():
+                    parse_errors.append(str(message))
+
+            previous_handler = qInstallMessageHandler(_capture_style_error)
+            try:
+                dubbing.load_from_scenes()
+                app.processEvents()
+            finally:
+                qInstallMessageHandler(previous_handler)
+            self.assertEqual(parse_errors, [])
+            preview_style = dubbing._preview_buttons[1].styleSheet()
+            self.assertNotIn("}}", preview_style)
             self.assertEqual([chapter["title"] for chapter in dubbing._chapters], ["Chapter 1"])
             self.assertEqual(dubbing._chapter_list.count(), 1)
-            self.assertIn("#3B82F6", dubbing._preview_buttons[1].styleSheet())
+            self.assertIn("#3B82F6", preview_style)
             blue_icon = dubbing._preview_buttons[1].icon().pixmap(27, 24).toImage()
             self.assertFalse(blue_icon.isNull())
             self.assertEqual(blue_icon.pixelColor(4, 12).name().upper(), "#3B82F6")
