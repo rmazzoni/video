@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import sys
 from pathlib import Path
 
@@ -82,6 +83,80 @@ def _require_4080() -> str:
     return name
 
 
+def _iter_lora_modules(tts_model):
+    iterator = getattr(tts_model, "_iter_lora_modules", None)
+    if callable(iterator):
+        return list(iterator())
+    from voxcpm.modules.layers.lora import LoRALinear
+
+    return [module for module in tts_model.modules() if isinstance(module, LoRALinear)]
+
+
+def _merge_lora_weights(model) -> int:
+    """Fold LoRA adapters into the base Linear weights once after load."""
+    import torch
+
+    merged = 0
+    with torch.no_grad():
+        for module in _iter_lora_modules(model.tts_model):
+            if int(getattr(module, "r", 0) or 0) <= 0:
+                continue
+            if module.lora_A is None or module.lora_B is None:
+                continue
+            delta = (module.lora_B.float() @ module.lora_A.float()) * module.scaling
+            module.weight.data.add_(
+                delta.to(dtype=module.weight.dtype, device=module.weight.device)
+            )
+            module.r = 0
+            module.lora_A = None
+            module.lora_B = None
+            merged += 1
+    print(f"Merged {merged} LoRA layers", file=sys.stderr, flush=True)
+    return merged
+
+
+def _clean_tts_text(text: str) -> str:
+    cleaned = str(text or "").replace("\n", " ")
+    return re.sub(r"\s+", " ", cleaned)
+
+
+def _prompt_cache_key(ref_audio: str, ref_text: str):
+    path = os.path.abspath(ref_audio)
+    return (path, os.path.getmtime(path), str(ref_text))
+
+
+def _cached_prompt_cache(model, ref_audio: str, ref_text: str):
+    key = _prompt_cache_key(ref_audio, ref_text)
+    store = getattr(model, "_vid_prompt_caches", None)
+    if store is None:
+        store = {}
+        model._vid_prompt_caches = store
+    cached = store.get(key)
+    if cached is not None:
+        return cached
+    cache = model.tts_model.build_prompt_cache(
+        prompt_text=ref_text,
+        prompt_wav_path=ref_audio,
+        reference_wav_path=ref_audio,
+    )
+    store[key] = cache
+    model._vid_prompt_cache_builds = int(getattr(model, "_vid_prompt_cache_builds", 0)) + 1
+    return cache
+
+
+def _generate_chunk(model, text: str, prompt_cache, cfg: float, steps: int, seed):
+    wav, _, _ = model.tts_model.generate_with_prompt_cache(
+        target_text=_clean_tts_text(text),
+        prompt_cache=prompt_cache,
+        cfg_value=cfg,
+        inference_timesteps=steps,
+        retry_badcase=True,
+        max_len=4096,
+        seed=seed,
+    )
+    return wav.squeeze(0).cpu().numpy()
+
+
 def _load_model(job: dict):
     if str(job.get("lang") or "it") != "it":
         _fail("This voice speaks Italian.")
@@ -96,13 +171,15 @@ def _load_model(job: dict):
     if not ref_text:
         _fail("The reference transcript is empty.")
     try:
-        return VoxCPM.from_pretrained(
+        model = VoxCPM.from_pretrained(
             str(job["model"]),
             load_denoiser=False,
             optimize=False,
             device="cuda:0",
             lora_weights_path=str(job["lora"]),
         )
+        _merge_lora_weights(model)
+        return model
     except Exception as exc:
         message = str(exc)
         if "out of memory" in message.lower():
@@ -146,16 +223,16 @@ def _speak_loaded(model, job: dict) -> None:
         print(f"SPEAK {scene_id}", flush=True)
         rendered = []
         try:
+            prompt_cache = _cached_prompt_cache(model, ref_audio, ref_text)
             for chunk_index, (text, break_type) in enumerate(chunks):
                 scene_seed = scene.get("seed", fixed_seed)
-                audio = model.generate(
-                    text=text,
-                    prompt_wav_path=ref_audio,
-                    prompt_text=ref_text,
-                    reference_wav_path=ref_audio,
-                    cfg_value=cfg,
-                    inference_timesteps=steps,
-                    seed=None if scene_seed is None else int(scene_seed) + chunk_index,
+                audio = _generate_chunk(
+                    model,
+                    text,
+                    prompt_cache,
+                    cfg,
+                    steps,
+                    None if scene_seed is None else int(scene_seed) + chunk_index,
                 )
                 rendered.append((_as_mono(audio), break_type))
         except SystemExit:

@@ -37,7 +37,13 @@ from narration.voxcpm_voice import (
     text_token,
     validate_request,
 )
-from narration.voxcpm_voice_worker import split_paragraph
+from narration.voxcpm_voice_worker import (
+    _cached_prompt_cache,
+    _clean_tts_text,
+    _generate_chunk,
+    _merge_lora_weights,
+    split_paragraph,
+)
 from ui.pipeline_controller import PipelineController
 
 
@@ -68,15 +74,21 @@ class ItalianVoiceContractTests(unittest.TestCase):
         source = Path(worker.__file__).read_text(encoding="utf-8")
         self.assertIn("load_denoiser=False", source)
         self.assertIn("optimize=False", source)
+        self.assertNotIn("VOXCPM_OPTIMIZE", source)
+        self.assertNotIn("triton", source.lower())
+        self.assertIn("_merge_lora_weights", source)
+        self.assertIn("build_prompt_cache", source)
+        self.assertIn("generate_with_prompt_cache", source)
         self.assertIn("reference_wav_path=ref_audio", source)
         self.assertIn("cfg_value=cfg", source)
         self.assertIn("inference_timesteps=steps", source)
+        self.assertIn("retry_badcase=True", source)
         self.assertIn('device="cuda:0"', source)
         self.assertIn("4080", source)
         self.assertIn("not the 3090", source)
         self.assertIn("--serve", source)
         self.assertIn("JOB DONE", source)
-        self.assertLess(source.index('print(f"SPEAK'), source.index("model.generate("))
+        self.assertLess(source.index('print(f"SPEAK'), source.index("audio = _generate_chunk("))
 
     def test_keeper_is_the_chosen_render(self):
         self.assertEqual(VOICE_ID, "voxcpm2-it")
@@ -122,7 +134,7 @@ class ItalianVoiceContractTests(unittest.TestCase):
         source = Path(worker.__file__).read_text(encoding="utf-8")
         self.assertIn("split_paragraph(spoken", source)
         self.assertIn("stitch_chunks(", source)
-        self.assertLess(source.index('print(f"SPEAK'), source.index("model.generate("))
+        self.assertLess(source.index('print(f"SPEAK'), source.index("audio = _generate_chunk("))
         self.assertIn("fixed_seed", source)
         self.assertIn('job.get("cfg", 2.0)', source)
         self.assertIn('job.get("steps", 15)', source)
@@ -370,6 +382,105 @@ class PolishAndPauseTests(unittest.TestCase):
             joined = os.path.join(folder, "chapter.mp3")
             write_joined_mp3([first, second], joined, 550)
             self.assertAlmostEqual(_audio_seconds(joined), 0.30 + 0.55 + 0.40, delta=0.20)
+
+
+class VoxCPMSpeedupTests(unittest.TestCase):
+    def test_clean_tts_text_matches_voxcpm_generate(self):
+        self.assertEqual(_clean_tts_text("Ciao.\nCome   stai?"), "Ciao. Come stai?")
+
+    def test_merge_lora_weights_matches_unmerged_linear(self):
+        import torch
+        import torch.nn as nn
+        import torch.nn.functional as F
+
+        class FakeLoRA(nn.Module):
+            def __init__(self):
+                super().__init__()
+                self.r = 2
+                self.weight = nn.Parameter(torch.arange(12, dtype=torch.float32).reshape(3, 4) / 10)
+                self.bias = None
+                self.lora_A = nn.Parameter(torch.tensor([[0.1, 0.2, 0.3, 0.4], [0.5, 0.0, -0.1, 0.2]]))
+                self.lora_B = nn.Parameter(torch.tensor([[0.3, -0.2], [0.1, 0.4], [-0.5, 0.2]]))
+                self.register_buffer("scaling", torch.tensor(0.5))
+
+            def forward(self, x):
+                result = F.linear(x, self.weight, self.bias)
+                if self.r <= 0 or self.lora_A is None:
+                    return result
+                lora_out = F.linear(F.linear(x, self.lora_A), self.lora_B)
+                return result + lora_out * self.scaling
+
+        class FakeTTS(nn.Module):
+            def __init__(self, layer):
+                super().__init__()
+                self.layer = layer
+
+            def _iter_lora_modules(self):
+                yield self.layer
+
+        layer = FakeLoRA()
+        sample = torch.tensor([[0.2, -0.1, 0.4, 0.0], [0.3, 0.5, -0.2, 0.1]])
+        before = layer(sample).detach().clone()
+        model = type("Model", (), {"tts_model": FakeTTS(layer)})()
+        merged = _merge_lora_weights(model)
+        self.assertEqual(merged, 1)
+        self.assertEqual(layer.r, 0)
+        self.assertIsNone(layer.lora_A)
+        self.assertIsNone(layer.lora_B)
+        after = layer(sample)
+        self.assertTrue(torch.allclose(before, after, atol=1e-6, rtol=1e-5))
+
+    def test_prompt_cache_is_built_once_for_the_same_reference(self):
+        builds = []
+
+        class FakeTTS:
+            def build_prompt_cache(self, prompt_text, prompt_wav_path, reference_wav_path):
+                builds.append((prompt_text, prompt_wav_path, reference_wav_path))
+                return {"mode": "ref_continuation", "prompt_text": prompt_text}
+
+        model = type("Model", (), {"tts_model": FakeTTS()})()
+        with tempfile.TemporaryDirectory() as folder:
+            ref_audio = os.path.join(folder, "c00004.wav")
+            with open(ref_audio, "wb") as handle:
+                handle.write(b"RIFF")
+            first = _cached_prompt_cache(model, ref_audio, "Ciao.")
+            second = _cached_prompt_cache(model, ref_audio, "Ciao.")
+            self.assertIs(first, second)
+            self.assertEqual(len(builds), 1)
+            self.assertEqual(model._vid_prompt_cache_builds, 1)
+            third = _cached_prompt_cache(model, ref_audio, "Altro testo.")
+            self.assertIsNot(first, third)
+            self.assertEqual(len(builds), 2)
+
+    def test_generate_chunk_uses_cached_prompt_and_seed(self):
+        seen = {}
+
+        class FakeWav:
+            def squeeze(self, _dim):
+                return self
+
+            def cpu(self):
+                return self
+
+            def numpy(self):
+                return [0.0, 0.1]
+
+        class FakeTTS:
+            def generate_with_prompt_cache(self, **kwargs):
+                seen.update(kwargs)
+                return FakeWav(), None, None
+
+        model = type("Model", (), {"tts_model": FakeTTS()})()
+        cache = {"mode": "ref_continuation"}
+        audio = _generate_chunk(model, "Ciao.\nMondo", cache, 2.0, 15, 1234)
+        self.assertEqual(list(audio), [0.0, 0.1])
+        self.assertEqual(seen["target_text"], "Ciao. Mondo")
+        self.assertIs(seen["prompt_cache"], cache)
+        self.assertEqual(seen["cfg_value"], 2.0)
+        self.assertEqual(seen["inference_timesteps"], 15)
+        self.assertTrue(seen["retry_badcase"])
+        self.assertEqual(seen["max_len"], 4096)
+        self.assertEqual(seen["seed"], 1234)
 
 
 if __name__ == "__main__":
