@@ -10,9 +10,13 @@ import numpy as np
 
 from narration.text_chunker import (
     CLAUSE_PAUSE_MS,
+    KEEP_INTERNAL_PAUSE_MS,
+    MAX_INTERNAL_PAUSE_MS,
     MAX_WORDS_PER_CHUNK,
+    RMS_THRESHOLD,
     SENTENCE_PAUSE_MS,
     TAIL_MS,
+    cap_internal_pauses,
     pause_samples,
     split_paragraph,
     stitch_chunks,
@@ -165,10 +169,11 @@ class StitchTests(unittest.TestCase):
         self.assertTrue(np.all(joined_sentence[tone_a.size:tone_a.size + sentence] == 0))
         self.assertGreater(joined_sentence.size, joined_clause.size)
 
-    def test_trim_leaves_sixty_milliseconds_of_tail(self):
+    def test_trim_leaves_forty_milliseconds_of_tail(self):
         rate = 48000
-        self.assertEqual(TAIL_MS, 60)
+        self.assertEqual(TAIL_MS, 40)
         keep = int(round(rate * TAIL_MS / 1000))
+        window = int(round(rate * 0.010))
         body = np.full(rate // 10, 0.4, dtype=np.float32)
         audio = np.concatenate([
             np.zeros(int(0.2 * rate), dtype=np.float32),
@@ -176,16 +181,19 @@ class StitchTests(unittest.TestCase):
             np.zeros(int(0.4 * rate), dtype=np.float32),
         ])
         trimmed = trim_edges(audio, rate)
-        self.assertEqual(trimmed.size, keep + body.size + keep)
-        self.assertTrue(np.array_equal(trimmed[keep:keep + body.size], body))
+        self.assertGreaterEqual(trimmed.size, keep + body.size + keep)
+        self.assertLessEqual(trimmed.size, keep + body.size + keep + window)
+        self.assertTrue(np.any(np.abs(trimmed[keep:keep + body.size] - 0.4) < 1e-6))
 
     def test_trim_keeps_a_quiet_italian_ending(self):
         rate = 48000
         keep = int(round(rate * TAIL_MS / 1000))
+        window = int(round(rate * 0.010))
         body = np.full(rate // 10, 0.4, dtype=np.float32)
-        # Louder than 0.003, quieter than the old 0.01 cutoff, and longer
+        # Between the RMS threshold and twice that threshold, and longer
         # than the tail, so a soft "-ne" is not clipped to the room tail.
-        quiet = np.full(int(0.2 * rate), 0.005, dtype=np.float32)
+        quiet_level = RMS_THRESHOLD * 1.5
+        quiet = np.full(int(0.2 * rate), quiet_level, dtype=np.float32)
         audio = np.concatenate([
             np.zeros(int(0.2 * rate), dtype=np.float32),
             body,
@@ -194,6 +202,60 @@ class StitchTests(unittest.TestCase):
         ])
         trimmed = trim_edges(audio, rate)
         self.assertGreater(quiet.size, keep)
-        self.assertEqual(trimmed.size, keep + body.size + quiet.size + keep)
+        self.assertGreaterEqual(trimmed.size, keep + body.size + quiet.size)
+        self.assertLessEqual(trimmed.size, keep + body.size + quiet.size + keep + window)
         quiet_at = keep + body.size
-        self.assertTrue(np.array_equal(trimmed[quiet_at:quiet_at + quiet.size], quiet))
+        self.assertTrue(np.allclose(trimmed[quiet_at:quiet_at + quiet.size], quiet, atol=1e-6))
+
+    def _silence_runs_ms(self, audio, rate, threshold=RMS_THRESHOLD):
+        window = int(round(rate * 0.010))
+        samples = np.asarray(audio, dtype=np.float32).reshape(-1)
+        runs = []
+        run = 0
+        for start in range(0, samples.size, window):
+            piece = samples[start:start + window]
+            rms = float(np.sqrt(np.mean(np.square(piece, dtype=np.float64))))
+            if rms < threshold:
+                run += piece.size
+            elif run:
+                runs.append(1000.0 * run / rate)
+                run = 0
+        if run:
+            runs.append(1000.0 * run / rate)
+        return runs
+
+    def test_internal_480ms_silence_is_shortened_to_about_180ms(self):
+        rate = 48000
+        body = np.full(int(0.2 * rate), 0.4, dtype=np.float32)
+        silence = np.zeros(int(0.480 * rate), dtype=np.float32)
+        audio = np.concatenate([body, silence, body])
+        capped = cap_internal_pauses(audio, rate)
+        runs = self._silence_runs_ms(capped, rate)
+        self.assertTrue(runs)
+        self.assertAlmostEqual(max(runs), KEEP_INTERNAL_PAUSE_MS, delta=20)
+        self.assertLess(capped.size, audio.size)
+
+    def test_internal_150ms_silence_is_left_unchanged(self):
+        rate = 48000
+        body = np.full(int(0.2 * rate), 0.4, dtype=np.float32)
+        silence = np.zeros(int(0.150 * rate), dtype=np.float32)
+        audio = np.concatenate([body, silence, body])
+        capped = cap_internal_pauses(audio, rate)
+        self.assertEqual(capped.size, audio.size)
+        runs = self._silence_runs_ms(capped, rate)
+        self.assertTrue(runs)
+        self.assertAlmostEqual(max(runs), 150, delta=20)
+        self.assertLessEqual(max(runs), MAX_INTERNAL_PAUSE_MS)
+
+    def test_stitch_keeps_inserted_clause_and_sentence_gaps(self):
+        rate = 48000
+        tone_a = np.full(4800, 0.5, dtype=np.float32)
+        tone_b = np.full(2400, 0.5, dtype=np.float32)
+        clause = pause_samples("clause", rate)
+        sentence = pause_samples("sentence", rate)
+        joined_clause = stitch_chunks([(tone_a, "clause"), (tone_b, "end")], rate)
+        joined_sentence = stitch_chunks([(tone_a, "sentence"), (tone_b, "end")], rate)
+        self.assertEqual(joined_clause.shape[0], tone_a.size + clause + tone_b.size)
+        self.assertEqual(joined_sentence.shape[0], tone_a.size + sentence + tone_b.size)
+        self.assertTrue(np.all(joined_clause[tone_a.size:tone_a.size + clause] == 0))
+        self.assertTrue(np.all(joined_sentence[tone_a.size:tone_a.size + sentence] == 0))

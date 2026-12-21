@@ -206,6 +206,8 @@ def _speak_loaded(model, job: dict) -> None:
     max_words = _job_int(job, "max_words_per_chunk", MAX_WORDS_PER_CHUNK)
     clause_pause = _job_int(job, "clause_pause_ms", CLAUSE_PAUSE_MS)
     sentence_pause = _job_int(job, "sentence_pause_ms", SENTENCE_PAUSE_MS)
+    max_internal_pause = _job_int(job, "max_internal_pause_ms", 220)
+    keep_internal_pause = _job_int(job, "keep_internal_pause_ms", 180)
     scenes = job.get("scenes") or []
     total = len(scenes)
     for index, scene in enumerate(scenes, start=1):
@@ -252,6 +254,8 @@ def _speak_loaded(model, job: dict) -> None:
             sample_rate,
             clause_pause_ms=clause_pause,
             sentence_pause_ms=sentence_pause,
+            max_internal_pause_ms=max_internal_pause,
+            keep_internal_pause_ms=keep_internal_pause,
         )
         sf.write(str(scene["wav"]), stitched, sample_rate, subtype="PCM_16")
         print(f"PROGRESS {index} {total} {scene_id}", flush=True)

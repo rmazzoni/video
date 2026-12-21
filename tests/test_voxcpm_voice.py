@@ -139,6 +139,8 @@ class ItalianVoiceContractTests(unittest.TestCase):
         self.assertIn('job.get("cfg", 2.0)', source)
         self.assertIn('job.get("steps", 15)', source)
         self.assertIn('scene.get("seed", fixed_seed)', source)
+        self.assertIn('job, "max_internal_pause_ms", 220', source)
+        self.assertIn('job, "keep_internal_pause_ms", 180', source)
 
     def test_selects_the_4080_super_and_skips_the_3090(self):
         gpu = select_inference_gpu([

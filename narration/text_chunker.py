@@ -13,8 +13,13 @@ from typing import List, Sequence, Tuple
 MAX_WORDS_PER_CHUNK = 34
 CLAUSE_PAUSE_MS = 60
 SENTENCE_PAUSE_MS = 280
-TAIL_MS = 60
+TAIL_MS = 40
 FADE_MS = 10
+WINDOW_MS = 10
+RMS_THRESHOLD = 0.012
+QUIET_TAIL_FACTOR = 2.0
+MAX_INTERNAL_PAUSE_MS = 220
+KEEP_INTERNAL_PAUSE_MS = 180
 MIN_WORDS = 5
 WHITESPACE_SPLIT_WORDS = 30
 
@@ -78,26 +83,139 @@ def pause_samples(
     return int(round(int(sample_rate) * max(0, int(milliseconds)) / 1000.0))
 
 
-def trim_edges(audio, sample_rate: int, tail_ms: int = TAIL_MS, threshold: float = 0.003):
+def _window_samples(sample_rate: int, window_ms: int = WINDOW_MS) -> int:
+    return max(1, int(round(int(sample_rate) * max(1, int(window_ms)) / 1000.0)))
+
+
+def _window_rms(audio, sample_rate: int, window_ms: int = WINDOW_MS):
+    """Return non-overlapping short-window RMS values and the window length."""
+    import numpy as np
+
+    samples = np.asarray(audio, dtype=np.float32).reshape(-1)
+    window = _window_samples(sample_rate, window_ms)
+    if samples.size == 0:
+        return np.zeros(0, dtype=np.float32), window
+    count = int(np.ceil(samples.size / float(window)))
+    rms = np.empty(count, dtype=np.float32)
+    for index in range(count):
+        start = index * window
+        piece = samples[start:start + window]
+        rms[index] = float(np.sqrt(np.mean(np.square(piece, dtype=np.float64))))
+    return rms, window
+
+
+def trim_edges(
+    audio,
+    sample_rate: int,
+    tail_ms: int = TAIL_MS,
+    threshold: float = RMS_THRESHOLD,
+    window_ms: int = WINDOW_MS,
+    quiet_tail_factor: float = QUIET_TAIL_FACTOR,
+):
     """Drop leading and trailing silence, leaving a short room tail.
 
-    The threshold is under a quiet Italian ending (-ne, -le, -re), so that
-    syllable is kept. The tail after the last kept sample is 60 ms.
+    Silence is decided from short-window RMS, not single-sample peaks.
+    A trailing window between the threshold and about twice the threshold
+    is kept so a quiet Italian ending (-ne, -le, -re) is not cut off.
     """
     import numpy as np
 
     samples = np.asarray(audio, dtype=np.float32).reshape(-1)
     if samples.size == 0:
         return samples
-    keep = int(round(int(sample_rate) * max(0, int(tail_ms)) / 1000.0))
-    loud = np.flatnonzero(np.abs(samples) >= float(threshold))
+    rms, window = _window_rms(samples, sample_rate, window_ms)
+    if rms.size == 0:
+        return samples
+    limit = float(threshold)
+    quiet_limit = limit * max(1.0, float(quiet_tail_factor))
+    loud = np.flatnonzero(rms >= limit)
     if loud.size == 0:
         return samples
-    start = max(0, int(loud[0]) - keep)
-    end = min(int(samples.size), int(loud[-1]) + 1 + keep)
+    first = int(loud[0])
+    last = int(loud[-1])
+    strong = np.flatnonzero(rms >= quiet_limit)
+    if strong.size:
+        last = int(strong[-1])
+        cursor = last + 1
+        while cursor < rms.size and limit <= float(rms[cursor]) < quiet_limit:
+            last = cursor
+            cursor += 1
+        first_strong = int(strong[0])
+        cursor = first_strong - 1
+        while cursor >= 0 and limit <= float(rms[cursor]) < quiet_limit:
+            first = cursor
+            cursor -= 1
+        first = min(first, first_strong)
+    keep = int(round(int(sample_rate) * max(0, int(tail_ms)) / 1000.0))
+    start = max(0, first * window - keep)
+    end = min(int(samples.size), (last + 1) * window + keep)
     if end <= start:
         return samples
     return samples[start:end]
+
+
+def cap_internal_pauses(
+    audio,
+    sample_rate: int,
+    max_pause_ms: int = MAX_INTERNAL_PAUSE_MS,
+    keep_pause_ms: int = KEEP_INTERNAL_PAUSE_MS,
+    fade_ms: int = FADE_MS,
+    threshold: float = RMS_THRESHOLD,
+    window_ms: int = WINDOW_MS,
+):
+    """Shorten over-long silence inside one generated chunk.
+
+    Pauses at or under max_pause_ms stay as generated. Only the middle of a
+    longer silence is removed, with short fades so the cut does not click.
+    """
+    import numpy as np
+
+    samples = np.asarray(audio, dtype=np.float32).reshape(-1)
+    if samples.size == 0:
+        return samples
+    rms, window = _window_rms(samples, sample_rate, window_ms)
+    loud = np.flatnonzero(rms >= float(threshold))
+    if loud.size < 2:
+        return samples
+    max_pause = int(round(int(sample_rate) * max(0, int(max_pause_ms)) / 1000.0))
+    keep_pause = int(round(int(sample_rate) * max(0, int(keep_pause_ms)) / 1000.0))
+    if max_pause <= 0 or keep_pause < 0:
+        return samples
+    keep_pause = min(keep_pause, max_pause)
+    first = int(loud[0])
+    last = int(loud[-1])
+    runs = []
+    run_start = None
+    for index in range(first, last + 1):
+        silent = float(rms[index]) < float(threshold)
+        if silent and run_start is None:
+            run_start = index
+        elif not silent and run_start is not None:
+            runs.append((run_start, index))
+            run_start = None
+    for run_start, run_end in reversed(runs):
+        start = run_start * window
+        end = min(int(samples.size), run_end * window)
+        length = end - start
+        if length <= max_pause:
+            continue
+        left_keep = keep_pause // 2
+        right_keep = keep_pause - left_keep
+        cut_from = start + left_keep
+        cut_to = end - right_keep
+        if cut_to <= cut_from:
+            continue
+        left = samples[:cut_from].copy()
+        right = samples[cut_to:].copy()
+        fade = int(round(int(sample_rate) * max(0, int(fade_ms)) / 1000.0))
+        if fade > 0:
+            fade = min(fade, left.size, right.size)
+            if fade > 0:
+                ramp = np.linspace(1.0, 0.0, fade, endpoint=False, dtype=np.float32)
+                left[-fade:] *= ramp
+                right[:fade] *= ramp[::-1]
+        samples = np.concatenate([left, right])
+    return samples
 
 
 def apply_edge_fades(audio, sample_rate: int, fade_ms: int = FADE_MS):
@@ -120,14 +238,23 @@ def stitch_chunks(
     sample_rate: int,
     clause_pause_ms: int = CLAUSE_PAUSE_MS,
     sentence_pause_ms: int = SENTENCE_PAUSE_MS,
+    max_internal_pause_ms: int = MAX_INTERNAL_PAUSE_MS,
+    keep_internal_pause_ms: int = KEEP_INTERNAL_PAUSE_MS,
 ):
-    """Trim and fade each chunk, then insert the pause for its break type."""
+    """Trim, cap internal pauses, and fade each chunk, then insert stitch gaps."""
     import numpy as np
 
     parts = []
     audible = [(audio, kind) for audio, kind in chunks if np.asarray(audio).size]
     for index, (audio, kind) in enumerate(audible):
-        shaped = apply_edge_fades(trim_edges(audio, sample_rate), sample_rate)
+        trimmed = trim_edges(audio, sample_rate)
+        capped = cap_internal_pauses(
+            trimmed,
+            sample_rate,
+            max_pause_ms=max_internal_pause_ms,
+            keep_pause_ms=keep_internal_pause_ms,
+        )
+        shaped = apply_edge_fades(capped, sample_rate)
         parts.append(np.asarray(shaped, dtype=np.float32).reshape(-1))
         if index >= len(audible) - 1:
             continue
