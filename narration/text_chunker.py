@@ -13,10 +13,13 @@ from typing import List, Sequence, Tuple
 MAX_WORDS_PER_CHUNK = 34
 CLAUSE_PAUSE_MS = 60
 SENTENCE_PAUSE_MS = 280
-TAIL_MS = 40
+TAIL_MS = 50
+END_TAIL_MS = 140
 FADE_MS = 10
+END_FADE_MS = 25
 WINDOW_MS = 10
 RMS_THRESHOLD = 0.012
+EDGE_RMS_THRESHOLD = 0.006
 QUIET_TAIL_FACTOR = 2.0
 MAX_INTERNAL_PAUSE_MS = 220
 KEEP_INTERNAL_PAUSE_MS = 180
@@ -108,15 +111,18 @@ def trim_edges(
     audio,
     sample_rate: int,
     tail_ms: int = TAIL_MS,
-    threshold: float = RMS_THRESHOLD,
+    threshold: float = EDGE_RMS_THRESHOLD,
     window_ms: int = WINDOW_MS,
     quiet_tail_factor: float = QUIET_TAIL_FACTOR,
+    lead_tail_ms: int | None = None,
+    end_tail_ms: int | None = None,
 ):
     """Drop leading and trailing silence, leaving a short room tail.
 
     Silence is decided from short-window RMS, not single-sample peaks.
-    A trailing window between the threshold and about twice the threshold
-    is kept so a quiet Italian ending (-ne, -le, -re) is not cut off.
+    The first and last windows at or above the edge threshold bound the
+    kept audio, so a brief consonant closure cannot drop a quiet final
+    syllable. quiet_tail_factor is accepted for older callers and unused.
     """
     import numpy as np
 
@@ -126,29 +132,17 @@ def trim_edges(
     rms, window = _window_rms(samples, sample_rate, window_ms)
     if rms.size == 0:
         return samples
-    limit = float(threshold)
-    quiet_limit = limit * max(1.0, float(quiet_tail_factor))
-    loud = np.flatnonzero(rms >= limit)
+    loud = np.flatnonzero(rms >= float(threshold))
     if loud.size == 0:
         return samples
     first = int(loud[0])
     last = int(loud[-1])
-    strong = np.flatnonzero(rms >= quiet_limit)
-    if strong.size:
-        last = int(strong[-1])
-        cursor = last + 1
-        while cursor < rms.size and limit <= float(rms[cursor]) < quiet_limit:
-            last = cursor
-            cursor += 1
-        first_strong = int(strong[0])
-        cursor = first_strong - 1
-        while cursor >= 0 and limit <= float(rms[cursor]) < quiet_limit:
-            first = cursor
-            cursor -= 1
-        first = min(first, first_strong)
-    keep = int(round(int(sample_rate) * max(0, int(tail_ms)) / 1000.0))
-    start = max(0, first * window - keep)
-    end = min(int(samples.size), (last + 1) * window + keep)
+    lead_ms = tail_ms if lead_tail_ms is None else lead_tail_ms
+    trail_ms = tail_ms if end_tail_ms is None else end_tail_ms
+    lead_keep = int(round(int(sample_rate) * max(0, int(lead_ms)) / 1000.0))
+    trail_keep = int(round(int(sample_rate) * max(0, int(trail_ms)) / 1000.0))
+    start = max(0, first * window - lead_keep)
+    end = min(int(samples.size), (last + 1) * window + trail_keep)
     if end <= start:
         return samples
     return samples[start:end]
@@ -218,18 +212,29 @@ def cap_internal_pauses(
     return samples
 
 
-def apply_edge_fades(audio, sample_rate: int, fade_ms: int = FADE_MS):
+def apply_edge_fades(
+    audio,
+    sample_rate: int,
+    fade_ms: int = FADE_MS,
+    end_fade_ms: int | None = None,
+):
     """Short fade at both ends so a cut does not click."""
     import numpy as np
 
     samples = np.asarray(audio, dtype=np.float32).reshape(-1).copy()
-    count = int(round(int(sample_rate) * max(0, int(fade_ms)) / 1000.0))
-    if count <= 0 or samples.size < 2:
+    lead = int(round(int(sample_rate) * max(0, int(fade_ms)) / 1000.0))
+    trail_ms = fade_ms if end_fade_ms is None else end_fade_ms
+    trail = int(round(int(sample_rate) * max(0, int(trail_ms)) / 1000.0))
+    if samples.size < 2 or (lead <= 0 and trail <= 0):
         return samples
-    count = min(count, int(samples.size) // 2)
-    ramp = np.linspace(0.0, 1.0, count, endpoint=False, dtype=np.float32)
-    samples[:count] *= ramp
-    samples[-count:] *= ramp[::-1]
+    lead = min(max(0, lead), int(samples.size) // 2)
+    trail = min(max(0, trail), int(samples.size) // 2)
+    if lead > 0:
+        ramp = np.linspace(0.0, 1.0, lead, endpoint=False, dtype=np.float32)
+        samples[:lead] *= ramp
+    if trail > 0:
+        ramp = np.linspace(0.0, 1.0, trail, endpoint=False, dtype=np.float32)
+        samples[-trail:] *= ramp[::-1]
     return samples
 
 
@@ -247,14 +252,25 @@ def stitch_chunks(
     parts = []
     audible = [(audio, kind) for audio, kind in chunks if np.asarray(audio).size]
     for index, (audio, kind) in enumerate(audible):
-        trimmed = trim_edges(audio, sample_rate)
+        last_chunk = kind == "end" or index == len(audible) - 1
+        trimmed = trim_edges(
+            audio,
+            sample_rate,
+            lead_tail_ms=TAIL_MS,
+            end_tail_ms=END_TAIL_MS if last_chunk else TAIL_MS,
+        )
         capped = cap_internal_pauses(
             trimmed,
             sample_rate,
             max_pause_ms=max_internal_pause_ms,
             keep_pause_ms=keep_internal_pause_ms,
         )
-        shaped = apply_edge_fades(capped, sample_rate)
+        shaped = apply_edge_fades(
+            capped,
+            sample_rate,
+            fade_ms=FADE_MS,
+            end_fade_ms=END_FADE_MS if last_chunk else FADE_MS,
+        )
         parts.append(np.asarray(shaped, dtype=np.float32).reshape(-1))
         if index >= len(audible) - 1:
             continue
