@@ -84,50 +84,55 @@ VISUAL_STYLES: Dict[str, Dict[str, object]] = {
         "display_name": "Cinematic",
         "fallback_preset": "cinematic",
         "prompt_anchors": {
-            "schnell": "Sharp photograph, clear air, simple staging.",
-            "zimage": "Sharp photograph, clear air, tactile materials, directional daylight, fine detail.",
-            "dev": "Sharp photograph, clear air, directional daylight, fine detail.",
-            "hidream": "Sharp photograph, clear air, one lighting direction, fine detail.",
-            "flux2": "Sharp photograph, clear air, directional daylight, fine detail.",
+            "schnell": (
+                "Sharp photograph, clear air, soft directional daylight, "
+                "restrained neutral palette, simple staging."
+            ),
+            "zimage": (
+                "Sharp photograph, clear air, tactile materials, soft directional daylight, "
+                "restrained neutral palette, fine detail."
+            ),
+            "dev": (
+                "Sharp photograph, clear air, soft directional daylight, "
+                "restrained neutral palette, fine detail."
+            ),
+            "hidream": (
+                "Sharp photograph, clear air, one lighting direction, "
+                "restrained neutral palette, fine detail."
+            ),
+            "flux2": (
+                "Sharp photograph, clear air, soft directional daylight, "
+                "restrained neutral palette, fine detail."
+            ),
         },
         "models": {
             "schnell": (
                 "Use a short concrete photograph: one subject, one action, one place. "
-                "Keep the air clear and the focus sharp. Do not add haze, fog, bloom, "
-                "bokeh, or soft focus. If a person is named, a simple medium shot facing "
-                "the camera. Do not invent a person for a vehicle, drone, or landscape."
+                "Keep the air clear, the focus sharp, and the light soft directional daylight "
+                "with a restrained neutral palette. If a person is named, a simple medium shot "
+                "facing the camera."
             ),
             "zimage": (
                 "Use concise photographic language with a strong readable composition, "
-                "specific natural materials, directional daylight, and clear spatial "
-                "relationships. Keep the air clear and the focus sharp. Do not add haze, "
-                "fog, bloom, bokeh, volumetric light, or soft focus unless the beat names "
-                "weather. If a person is named, use a medium or medium-full shot with "
-                "a sharply detailed face; do not hide the face by receding from camera. "
-                "Preserve literal subject identity and action rather than substituting "
-                "an attractive generic scene."
+                "specific natural materials, soft directional daylight, a restrained neutral "
+                "palette, and clear spatial relationships. Keep the air clear and the focus "
+                "sharp. If a person is named, use a medium or medium-full shot with a sharply "
+                "detailed face. Preserve literal subject identity and action."
             ),
             "dev": (
-                "Use concrete photographic language with one decisive moment, directional "
-                "daylight, and clear air. Do not add haze, fog, bloom, bokeh, or soft focus "
-                "unless the beat names weather. If a person is named, a medium-full shot with "
-                "a readable face; do not recede from camera. Do not invent a person for a "
-                "vehicle, drone, or landscape. A military convoy is armored military trucks."
+                "Use concrete photographic language with one decisive moment, soft directional "
+                "daylight, a restrained neutral palette, and clear air. If a person is named, "
+                "a medium-full shot with a readable face."
             ),
             "hidream": (
                 "Use concrete photographic language with one decisive moment, one lighting "
-                "direction, and clear air. Do not add haze, fog, bloom, bokeh, volumetric light, "
-                "or soft focus unless the beat names weather. If a person is named, a medium-full "
-                "shot with a readable face; do not recede from camera. Do not invent a person for "
-                "a vehicle, drone, or landscape. A military convoy is armored military trucks. "
-                "A wall safe stays in the wall. Do not repeat color adjectives."
+                "direction, a restrained neutral palette, and clear air. If a person is named, "
+                "a medium-full shot with a readable face. Do not repeat color adjectives."
             ),
             "flux2": (
-                "Use concrete photographic language with one decisive moment, directional "
-                "daylight, and clear air. Do not add haze, fog, bloom, bokeh, or soft focus "
-                "unless the beat names weather. If a person is named, a medium-full shot with "
-                "a readable face; do not recede from camera. Do not invent a person for a "
-                "vehicle, drone, or landscape. A military convoy is armored military trucks."
+                "Use concrete photographic language with one decisive moment, soft directional "
+                "daylight, a restrained neutral palette, and clear air. If a person is named, "
+                "a medium-full shot with a readable face."
             ),
         },
     },
@@ -194,6 +199,64 @@ VISUAL_STYLES: Dict[str, Dict[str, object]] = {
             ),
         },
     },
+    "mazzoni_editorial": {
+        "display_name": "Mazzoni Editorial",
+        "fallback_preset": "cinematic",
+        "prompt_anchors": {
+            "schnell": (
+                "Clean editorial still-life photography, natural soft directional daylight, "
+                "muted slate-blue, charcoal, and warm amber palette, uncluttered composition, "
+                "sharp focus, 16:9 framing."
+            ),
+            "zimage": (
+                "Clean editorial still-life photography, natural soft directional daylight, "
+                "muted slate-blue, charcoal, and warm amber palette, uncluttered composition, "
+                "sharp focus, 16:9 framing."
+            ),
+            "dev": (
+                "Clean editorial still-life photography, natural soft directional daylight, "
+                "muted slate-blue, charcoal, and warm amber palette, uncluttered composition, "
+                "sharp focus, 16:9 framing."
+            ),
+            "hidream": (
+                "Clean editorial still-life photography, natural soft directional daylight, "
+                "muted slate-blue, charcoal, and warm amber palette, uncluttered composition, "
+                "sharp focus, 16:9 framing."
+            ),
+            "flux2": (
+                "Clean editorial still-life photography, natural soft directional daylight, "
+                "muted slate-blue, charcoal, and warm amber palette, uncluttered composition, "
+                "sharp focus, 16:9 framing."
+            ),
+        },
+        "models": {
+            "schnell": (
+                "Keep one locked editorial look: clean still-life or architectural documentary, "
+                "natural soft directional studio or daylight, muted slate-blue, charcoal, and "
+                "warm amber, uncluttered composition, sharp focus."
+            ),
+            "zimage": (
+                "Keep one locked editorial look: clean still-life or architectural documentary, "
+                "natural soft directional studio or daylight, muted slate-blue, charcoal, and "
+                "warm amber, uncluttered composition, sharp focus."
+            ),
+            "dev": (
+                "Keep one locked editorial look: clean still-life or architectural documentary, "
+                "natural soft directional studio or daylight, muted slate-blue, charcoal, and "
+                "warm amber, uncluttered composition, sharp focus."
+            ),
+            "hidream": (
+                "Keep one locked editorial look: clean still-life or architectural documentary, "
+                "natural soft directional studio or daylight, muted slate-blue, charcoal, and "
+                "warm amber, uncluttered composition, sharp focus."
+            ),
+            "flux2": (
+                "Keep one locked editorial look: clean still-life or architectural documentary, "
+                "natural soft directional studio or daylight, muted slate-blue, charcoal, and "
+                "warm amber, uncluttered composition, sharp focus."
+            ),
+        },
+    },
     "rome_softly": {
         "display_name": "Rome Softly",
         "fallback_preset": "illustration",
@@ -230,6 +293,14 @@ def visual_style_instruction(style_key: str, model_key: str) -> str:
 def visual_style_fallback_preset(style_key: str) -> str:
     style = VISUAL_STYLES.get(style_key, VISUAL_STYLES[DEFAULT_VISUAL_STYLE])
     return str(style.get("fallback_preset", "cinematic"))
+
+
+MAZZONI_EDITORIAL_MARKER = "muted slate-blue, charcoal, and warm amber"
+
+
+def prompt_is_mazzoni_editorial(prompt_text: str) -> bool:
+    """True when the prompt already carries the Mazzoni editorial anchor."""
+    return MAZZONI_EDITORIAL_MARKER in str(prompt_text or "").lower()
 
 
 def visual_style_prompt_anchor(style_key: str, model_key: str) -> str:

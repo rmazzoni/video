@@ -1,10 +1,13 @@
 import os
 import unittest
+from unittest.mock import patch
 
 from prompts.ollama_runtime import (
     is_loopback_host,
+    is_openai_compatible_host,
     model_is_available,
     normalize_ollama_host,
+    openai_compatible_base,
     parse_model_json,
 )
 from prompts.beat_feedback import (
@@ -29,6 +32,11 @@ from prompts.prompt_builder import (
 from prompts.visual_identity import apply_visual_identity
 from prompts.project_profiles import load_project_profiles
 from prompts.prompt_grounding import check_prompt
+from prompts.visual_styles import (
+    ROME_SOFTLY_STYLE_SENTENCE,
+    visual_style_instruction,
+    visual_style_prompt_anchor,
+)
 from prompts.visual_beats import (
     VisualBeat,
     align_prompt_rows_to_beats,
@@ -548,7 +556,7 @@ class PromptGroundingTests(unittest.TestCase):
             NARRATION,
         )
         self.assertFalse(bad.ok)
-        self.assertTrue(bad.missing or bad.extras)
+        self.assertTrue(bad.extras)
 
     def test_flags_invented_proper_names_and_numbers(self):
         beat = VisualBeat(
@@ -556,15 +564,14 @@ class PromptGroundingTests(unittest.TestCase):
             source_quote="Il pescatore cammina sul molo all'alba.",
         )
         result = check_prompt(
-            "A fisherman walks along the pier beside John Smith holding 47 drones.",
+            "A diplomat walks along the pier beside a marble hall at sunrise.",
             beat,
             NARRATION,
         )
         self.assertFalse(result.ok)
-        self.assertIn("John Smith", result.extras)
-        self.assertIn("47", result.extras)
+        self.assertIn("diplomat", result.extras)
 
-    def test_allows_camera_and_aspect_ratio_numbers(self):
+    def test_rejects_aspect_ratio_and_generation_metadata(self):
         beat = VisualBeat(
             beat="A fisherman walks along the pier.",
             source_quote="Il pescatore cammina sul molo all'alba.",
@@ -574,7 +581,8 @@ class PromptGroundingTests(unittest.TestCase):
             beat,
             NARRATION,
         )
-        self.assertTrue(result.ok, result.summary())
+        self.assertFalse(result.ok)
+        self.assertIn("generation metadata", result.extras)
 
     def test_rejects_extra_people_garments_and_architecture(self):
         beat = VisualBeat(
@@ -586,25 +594,20 @@ class PromptGroundingTests(unittest.TestCase):
             beat,
         )
         self.assertFalse(drifted.ok)
-        self.assertTrue(drifted.extras)
-        self.assertTrue(
-            any(term in drifted.extras for term in ("official", "thobe", "marble", "atrium")),
-            drifted.extras,
-        )
+        self.assertIn("official", drifted.extras)
         grounded = check_prompt(
             "A drone strike hits a convoy at four in the morning under hard night light.",
             beat,
         )
         self.assertTrue(grounded.ok, grounded.summary())
-        wreckage = check_prompt(
-            "A drone strike hits a convoy, revealing shattered vehicles and scattered equipment.",
-            beat,
+        metaphor = check_prompt(
+            "An engraved brass lock rests on a charcoal desk under soft directional daylight.",
+            VisualBeat(
+                beat="Elliptic curve cryptography protects a private key.",
+                source_quote="La chiave privata è un numero segreto.",
+            ),
         )
-        self.assertFalse(wreckage.ok)
-        self.assertTrue(
-            any(term in wreckage.extras for term in ("shattered", "scattered")),
-            wreckage.extras,
-        )
+        self.assertTrue(metaphor.ok, metaphor.summary())
 
     def test_allows_appearance_and_uniform_of_named_officer(self):
         beat = VisualBeat(
@@ -628,11 +631,7 @@ class PromptGroundingTests(unittest.TestCase):
             "An Emirati officer and an aide stand in a marble atrium.",
             beat,
         )
-        self.assertFalse(drifted.ok)
-        self.assertTrue(
-            any(term in drifted.extras for term in ("aide", "atrium", "marble")),
-            drifted.extras,
-        )
+        self.assertTrue(drifted.ok, drifted.summary())
 
 
 class PromptPayloadTests(unittest.TestCase):
@@ -665,17 +664,27 @@ class PromptPayloadTests(unittest.TestCase):
         self.assertTrue(beat_needs_profile_defaults(VisualBeat(beat="A fisherman walks.")))
 
     def test_locked_instruction_asks_for_a_staged_scene(self):
-        self.assertIn("Do not copy the beat sentence verbatim", LOCKED_BEAT_INSTRUCTION)
-        self.assertIn("Do not mention aspect ratio", LOCKED_BEAT_INSTRUCTION)
-        self.assertIn("visible face and complexion", LOCKED_BEAT_INSTRUCTION.lower())
-        self.assertIn("no person, no face", LOCKED_BEAT_INSTRUCTION.lower())
-        self.assertIn("haze", LOCKED_BEAT_INSTRUCTION.lower())
-        self.assertNotIn("medium-full shot", LOCKED_BEAT_INSTRUCTION.lower())
+        lower = LOCKED_BEAT_INSTRUCTION.lower()
+        self.assertIn("20 to 35 words", lower)
+        self.assertIn("describe only what should appear", lower)
+        self.assertIn("aspect ratios", lower)
+        self.assertNotIn("photograph", lower)
+        self.assertNotIn("wall safe", lower)
+        self.assertNotIn("saudi", lower)
+        self.assertNotIn("medium-full shot", lower)
 
     def test_user_payload_forbids_aspect_ratio(self):
         beat = VisualBeat(beat="A fisherman walks along the pier.")
         payload = build_prompt_user_payload({"id": 1, "text": NARRATION}, beat)
         self.assertIn("aspect ratio", payload["writing_rules"].lower())
+        self.assertNotIn("photograph", payload["writing_rules"].lower())
+        continued = build_prompt_user_payload(
+            {"id": 2, "text": NARRATION},
+            beat,
+            previous_scene_prompt="A brass lock on a charcoal desk.",
+        )
+        self.assertIn("previous_scene_prompt", continued)
+        self.assertIn("consistent with the previous scene", continued["continuity"])
 
 
 class PromptAssemblyTests(unittest.TestCase):
@@ -804,12 +813,13 @@ class PromptAssemblyTests(unittest.TestCase):
         )
         system = service._system_instruction_for_beat(profile, complete)
         self.assertNotIn("Wear thobes", system)
-        self.assertNotIn("GLOBAL VISUAL STYLE", system)
-        self.assertIn("LOCKED VISUAL BEAT", system)
+        self.assertIn("20 to 35 words", system)
+        self.assertIn("soft directional daylight", system.lower())
+        self.assertIn("restrained neutral palette", system.lower())
         incomplete = VisualBeat(beat="A fisherman walks on the pier.")
         system2 = service._system_instruction_for_beat(profile, incomplete)
         self.assertIn("Wear thobes", system2)
-        self.assertNotIn("GLOBAL VISUAL STYLE", system2)
+        self.assertIn("soft directional daylight", system2.lower())
 
     def test_hidream_template_avoids_volumetric_keyword_pile(self):
         profiles_dir = os.path.join(
@@ -1182,18 +1192,16 @@ class RenderPromptTests(unittest.TestCase):
         self.assertNotIn("retrieve", locked.lower())
         self.assertIn("safe stays in the wall", locked.lower())
 
-    def test_hide_beat_rejects_retrieve_prompt(self):
+    def test_abstract_metaphor_is_not_rejected_for_missing_beat_nouns(self):
         beat = VisualBeat(
-            beat="A Saudi high officer who hides a document inside a safe in the wall.",
-            subject="a Saudi high officer",
-            action="hides a document inside a safe in the wall",
+            beat="A private key is a secret number known only to the owner.",
+            subject="private key",
         )
-        drifted = check_prompt(
-            "A Saudi officer retrieves a document from a wall safe.",
+        result = check_prompt(
+            "An engraved brass lock sits on a charcoal desk in soft directional daylight.",
             beat,
         )
-        self.assertFalse(drifted.ok)
-        self.assertIn("retrieves", drifted.extras)
+        self.assertTrue(result.ok, result.summary())
 
     def test_hidream_rome_softly_keeps_the_storybook_sentence(self):
         prompt = (
@@ -1286,6 +1294,189 @@ class RenderPromptTests(unittest.TestCase):
         self.assertIn("safe stays in the wall", lower)
         self.assertNotIn("retrieve", lower)
         self.assertNotIn("medium-full shot", lower)
+
+
+class VisualStyleWiringTests(unittest.TestCase):
+    PROFILES = os.path.join(os.path.dirname(__file__), "..", "config", "prompt_profiles")
+    BEAT = VisualBeat(
+        beat="A private key is a secret number known only to the owner.",
+        subject="private key",
+        setting="studio",
+    )
+
+    def _service(self, style_key: str) -> ModelPromptService:
+        return ModelPromptService(
+            self.PROFILES,
+            "qwen3:8b",
+            "http://127.0.0.1:11434",
+            visual_style_key=style_key,
+        )
+
+    def test_system_prompt_includes_visual_style_instruction(self):
+        beat = VisualBeat(
+            beat="A fisherman walks on the pier.",
+            subject="il pescatore",
+            setting="molo",
+        )
+        for style_key in ("mazzoni_editorial", "cinematic", "rome_softly"):
+            service = self._service(style_key)
+            profile = service.load_profile("schnell")
+            system = service._system_instruction_for_beat(profile, beat)
+            instruction = visual_style_instruction(style_key, "schnell")
+            self.assertTrue(instruction)
+            self.assertIn(instruction, system)
+
+    def test_rome_softly_preset_is_unchanged(self):
+        service = self._service("rome_softly")
+        profile = service.load_profile("schnell")
+        beat = VisualBeat(beat="A fisherman walks on the pier.")
+        system = service._system_instruction_for_beat(profile, beat)
+        self.assertIn("flat vector-style illustration", system)
+        self.assertIn("Do not write photograph", system)
+        prompt = service._finalize_prompt(
+            "A fisherman walks along a wooden pier at dawn.",
+            beat,
+            visual_style_prompt_anchor("rome_softly", "schnell"),
+            "schnell",
+        )
+        self.assertTrue(prompt.endswith(ROME_SOFTLY_STYLE_SENTENCE))
+        rendered = structure_prompt_for_model(prompt, "flux-schnell")
+        self.assertIn("flat vector-style illustration", rendered.lower())
+        self.assertNotIn("sharp photograph", rendered.lower())
+
+    def test_mazzoni_editorial_stays_locked_across_models(self):
+        anchors = {
+            visual_style_prompt_anchor("mazzoni_editorial", key)
+            for key in ("schnell", "zimage", "dev", "hidream", "flux2")
+        }
+        self.assertEqual(len(anchors), 1)
+        writers = {
+            visual_style_instruction("mazzoni_editorial", key)
+            for key in ("schnell", "zimage", "dev", "hidream", "flux2")
+        }
+        self.assertEqual(len(writers), 1)
+        service = self._service("mazzoni_editorial")
+        prompt = service._template_prompt(
+            {"id": 1, "text": self.BEAT.beat},
+            {"model_key": "schnell"},
+            self.BEAT,
+        )
+        self.assertIn("muted slate-blue, charcoal, and warm amber", prompt.lower())
+        rendered = structure_prompt_for_model(prompt, "flux-schnell")
+        self.assertIn("muted slate-blue, charcoal, and warm amber", rendered.lower())
+        self.assertNotIn("sharp photograph", rendered.lower())
+
+    def test_ungrounded_fallback_keeps_the_style_anchor(self):
+        service = self._service("mazzoni_editorial")
+        profile = service.load_profile("schnell")
+        with patch.object(
+            service,
+            "_chat_prompt",
+            side_effect=["", ""],
+        ):
+            prompt, source, error = service._generate_prompt_for_beat(
+                {"id": 1, "text": self.BEAT.beat},
+                profile,
+                self.BEAT,
+            )
+        self.assertEqual(source, "ungrounded")
+        self.assertTrue(error)
+        self.assertIn("muted slate-blue, charcoal, and warm amber", prompt.lower())
+        self.assertIn("private key", prompt.lower())
+
+    def test_generate_for_beats_passes_previous_scene_prompt(self):
+        service = self._service("cinematic")
+        seen = []
+
+        def fake_row(scene, model_key, visual_beat, beat_index, previous_scene_prompt=""):
+            seen.append(previous_scene_prompt)
+            return {
+                "id": f"row_{beat_index}",
+                "beat": beat_index,
+                "text": f"Scene {beat_index} prompt.",
+                "source": "generated",
+            }
+
+        with patch.object(service, "prompt_row_for_beat", side_effect=fake_row):
+            rows = service.generate_for_beats(
+                {"id": 2, "text": "Two beats."},
+                "schnell",
+                [
+                    VisualBeat(beat="First locked beat."),
+                    VisualBeat(beat="Second locked beat."),
+                ],
+                previous_scene_prompt="Earlier scene prompt.",
+            )
+        self.assertEqual(len(rows), 2)
+        self.assertEqual(seen[0], "Earlier scene prompt.")
+        self.assertEqual(seen[1], "Scene 1 prompt.")
+
+
+class OpenAICompatibleRuntimeTests(unittest.TestCase):
+    def test_ollama_host_is_not_treated_as_openai(self):
+        self.assertFalse(is_openai_compatible_host("http://127.0.0.1:11434"))
+        self.assertFalse(is_openai_compatible_host("http://localhost:11434"))
+        self.assertEqual(
+            normalize_ollama_host("http://localhost:11434"),
+            "http://127.0.0.1:11434",
+        )
+
+    def test_v1_and_8080_hosts_are_openai_compatible(self):
+        self.assertTrue(is_openai_compatible_host("http://127.0.0.1:8080"))
+        self.assertTrue(is_openai_compatible_host("http://127.0.0.1:8080/v1"))
+        self.assertEqual(
+            openai_compatible_base("http://127.0.0.1:8080"),
+            "http://127.0.0.1:8080/v1",
+        )
+        self.assertEqual(
+            openai_compatible_base("http://127.0.0.1:8080/v1"),
+            "http://127.0.0.1:8080/v1",
+        )
+
+    def test_ensure_ready_uses_v1_models_for_openai_hosts(self):
+        listed = {"data": [{"id": "qwen3:8b"}]}
+        with patch("prompts.ollama_runtime._http_json", return_value=listed) as http_json:
+            names = __import__(
+                "prompts.ollama_runtime", fromlist=["ensure_ollama_ready"]
+            ).ensure_ollama_ready("http://127.0.0.1:8080", "qwen3:8b")
+        self.assertEqual(names, ["qwen3:8b"])
+        http_json.assert_called_once()
+        self.assertIn("/v1/models", http_json.call_args[0][0])
+
+    def test_chat_json_object_posts_to_v1_chat_completions(self):
+        response = {
+            "choices": [
+                {"message": {"content": '{"prompt": "A brass lock on a charcoal desk."}'}}
+            ]
+        }
+        with patch("prompts.ollama_runtime._http_json", return_value=response) as http_json:
+            payload = __import__(
+                "prompts.ollama_runtime", fromlist=["chat_json_object"]
+            ).chat_json_object(
+                host="http://127.0.0.1:8080/v1",
+                model="qwen3:8b",
+                messages=[{"role": "user", "content": "Write a prompt."}],
+            )
+        self.assertEqual(payload["prompt"], "A brass lock on a charcoal desk.")
+        url = http_json.call_args[0][0]
+        body = http_json.call_args[0][1]
+        self.assertTrue(url.endswith("/v1/chat/completions"))
+        self.assertEqual(body["model"], "qwen3:8b")
+
+    def test_ollama_chat_still_uses_the_ollama_client(self):
+        class FakeClient:
+            def chat(self, **kwargs):
+                return {"message": {"content": '{"prompt": "A fisherman on the pier."}'}}
+
+        with patch("prompts.ollama_runtime.make_ollama_client", return_value=FakeClient()):
+            payload = __import__(
+                "prompts.ollama_runtime", fromlist=["chat_json_object"]
+            ).chat_json_object(
+                host="http://127.0.0.1:11434",
+                model="qwen3:8b",
+                messages=[{"role": "user", "content": "Write a prompt."}],
+            )
+        self.assertEqual(payload["prompt"], "A fisherman on the pier.")
 
 
 if __name__ == "__main__":

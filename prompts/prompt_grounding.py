@@ -148,61 +148,50 @@ def extra_restricted_terms(prompt: str, allowed: str, pattern: re.Pattern) -> Li
     return extras
 
 
+_ENGLISH_RE = re.compile(r"[A-Za-z]")
+_METADATA_RE = re.compile(
+    r"\baspect(?:\s+ratio)?\b"
+    r"|\b\d+\s*[:/]\s*\d+\b"
+    r"|\b(?:steps?|sampler|scheduler|seed|cfg|guidance)\b"
+    r"|[{}\[\]]",
+    re.IGNORECASE,
+)
+
+
 def check_prompt(
     prompt: str,
     beat: VisualBeat,
     narration: str = "",
     profile_text: str = "",
 ) -> GroundingResult:
+    """Keep high-signal checks only: English, length, metadata, extra people."""
     text = str(prompt or "").strip()
     if not text:
         return GroundingResult(ok=False, missing=["(empty prompt)"])
 
-    prompt_tokens = set(content_tokens(text, min_length=4))
-    required = [
-        token for token in required_beat_tokens(beat)
-        if token not in _STYLE_ALLOWLIST
-    ]
-    missing = [token for token in required if token not in prompt_tokens]
-    if required:
-        hits = len(required) - len(missing)
-        needed = max(1, (len(required) * 2 + 2) // 3)
-        if hits >= needed:
-            missing = []
-        else:
-            missing = [token for token in required if token not in prompt_tokens]
-    allowed = _allowed_text(beat, profile_text)
-    people_extras = extra_restricted_terms(text, allowed, _PEOPLE_RE)
-    if beat_names_person(beat):
-        people_extras = [
-            term for term in people_extras
-            if normalize_text(term) not in _NAMED_PERSON_GENDER
-        ]
-        garment_extras: List[str] = []
-    else:
-        garment_extras = extra_restricted_terms(text, allowed, _GARMENT_RE)
-    extras = (
-        extra_numbers(text, allowed)
-        + extra_proper_names(text, allowed)
-        + people_extras
-        + garment_extras
-        + extra_restricted_terms(text, allowed, _ARCHITECTURE_RE)
-        + extra_restricted_terms(text, allowed, _AFTERMATH_RE)
-    )
-    if _HIDE_RE.search(beat.beat or "") and not _RETRIEVE_RE.search(allowed):
-        extras = extras + extra_restricted_terms(text, allowed, _RETRIEVE_RE)
+    missing: List[str] = []
+    extras: List[str] = []
+    if not _ENGLISH_RE.search(text):
+        missing.append("English prompt")
+    word_count = len(text.split())
+    if word_count < 8 or word_count > 80:
+        extras.append(f"word count {word_count}")
+    if _METADATA_RE.search(text):
+        extras.append("generation metadata")
+    if not beat_names_person(beat):
+        allowed = _allowed_text(beat, profile_text)
+        extras.extend(extra_restricted_terms(text, allowed, _PEOPLE_RE))
     return GroundingResult(ok=not missing and not extras, missing=missing, extras=extras)
 
 
 def retry_instruction(result: GroundingResult) -> str:
     return (
-        "Your previous prompt drifted from the locked visual beat. "
+        "Rewrite ONE concise English image prompt of 20 to 35 words. "
         f"{result.summary()}. "
-        "Rewrite using only the locked visual beat. "
-        "Visible ethnicity and clothing of a person already named in the beat "
-        "are required, not extras. "
-        "Do not add people, places, architecture, props, numbers, "
-        "or names that are not in the locked beat."
+        "Describe only what should appear. "
+        "If the beat is abstract, use one simple concrete editorial visual. "
+        "Do not add a person when the beat has none. "
+        "Never output text overlays, logos, aspect ratios, or generation parameters."
     )
 
 

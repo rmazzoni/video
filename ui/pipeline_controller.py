@@ -757,6 +757,7 @@ class PipelineWorker(QObject):
                 force_regenerate = bool(self.config.get("force_regenerate_prompts", False))
                 total_scenes = len(scenes)
                 new_count = 0
+                previous_scene_prompt = {key: "" for key in MODEL_KEYS}
                 for index, scene in enumerate(scenes, start=1):
                     self._check_cancel()
                     scene_id = int(scene["id"])
@@ -797,8 +798,15 @@ class PipelineWorker(QObject):
                         existing_rows = existing.get("prompts", []) if isinstance(existing, dict) else []
                         profile = service.load_profile(model_key)
                         generated_rows = service.generate_for_beats(
-                            scene, model_key, visual_beats
+                            scene,
+                            model_key,
+                            visual_beats,
+                            previous_scene_prompt=previous_scene_prompt.get(model_key, ""),
                         )
+                        if generated_rows:
+                            previous_scene_prompt[model_key] = str(
+                                generated_rows[-1].get("text") or ""
+                            )
                         if not force_regenerate:
                             manual_by_beat = {
                                 coerce_beat_index(row.get("beat"), row_index): row

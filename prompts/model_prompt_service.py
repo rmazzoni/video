@@ -22,6 +22,7 @@ from prompts.visual_styles import (
     ensure_rome_softly_style,
     prompt_is_rome_softly,
     visual_style_fallback_preset,
+    visual_style_instruction,
     visual_style_prompt_anchor,
 )
 
@@ -47,33 +48,17 @@ PROMPT_ONLY_SCHEMA = {
 }
 
 LOCKED_BEAT_INSTRUCTION = (
-    "LOCKED VISUAL BEAT:\n"
-    "The locked visual beat is the only image content. Depict its subject, action, "
-    "setting, and objects. If a field is empty, it is absent from the image.\n\n"
-    "Do not add people, crowds, extra faces, unnamed buildings, devices, text, "
-    "flags, or places that are not in the locked visual beat. If the beat has "
-    "no person, the image has no person, no face, and no clothing. Do not turn "
-    "a nationality on a vehicle, drone, army, or place into a new person. "
-    "'A drone used by the Saudi military' is a drone, not a Saudi man.\n\n"
-    "If the beat names a person who has a nationality, describe that person's "
-    "visible face and complexion. Do not leave a named person as a caption such "
-    "as 'from the UAE'. Clothing of a named person should match that country "
-    "and role. A country on equipment or a landscape is not a person.\n\n"
-    "Do not invent wreckage, debris, shattered vehicles, or scattered gear "
-    "unless the beat names them. A named military convoy is armored military "
-    "trucks, not civilian cars, toy cars, or race cars.\n\n"
-    "Keep the beat's verb: hide is not retrieve. A safe in the wall is built "
-    "flush into the wall; the person does not hold or carry the safe. One hand "
-    "places a document into the open safe door. Do not turn that action into a "
-    "portrait of someone holding a small box.\n\n"
-    "Do not copy the beat sentence verbatim and do not wrap it in quality tags "
-    "or photographic keyword lists. Write one English photograph prompt using "
-    "camera distance, light, and materials of named things only. Do not add "
-    "haze, fog, bloom, bokeh, volumetric light, or soft focus unless the beat "
-    "names weather.\n\n"
-    "Do not mention aspect ratio, resolution, seed, sampler, or step count. A "
-    "short model style phrase is appended after the scene. Start with the "
-    "subject, not a style slogan. Output one English paragraph."
+    "Write ONE concise English image prompt of 20 to 35 words. "
+    "Use one clear subject, one setting, and a clear composition and lighting.\n\n"
+    "Describe only what should appear in the image. "
+    "The locked visual beat is the subject of that image.\n\n"
+    "For abstract or conceptual narration such as finance, cryptography, policy, "
+    "math, economics, or software, translate the idea into one simple concrete "
+    "real-world editorial visual, such as a server rack, a glowing circuit trace, "
+    "an engraved brass lock, an architectural interior, or a clean minimalist "
+    "studio object.\n\n"
+    "Never output text overlays, logos, aspect ratios, or generation parameters. "
+    "Start with the subject. Return JSON with a single 'prompt' string."
 )
 
 PROJECT_PROFILE_WRAPPER = (
@@ -101,25 +86,35 @@ def beat_needs_profile_defaults(beat: VisualBeat) -> bool:
     return not (has_subject and has_setting)
 
 
-def build_prompt_user_payload(scene: Dict[str, Any], beat: VisualBeat) -> Dict[str, Any]:
-    return {
+def build_prompt_user_payload(
+    scene: Dict[str, Any],
+    beat: VisualBeat,
+    previous_scene_prompt: str = "",
+) -> Dict[str, Any]:
+    payload = {
         "scene_id": int(scene.get("id") or 0),
         "locked_visual_beat": beat.to_dict(),
         "source_fidelity": (
-            "Depict only the locked visual beat. Do not invent a person, object, "
-            "or place when the beat does not name one."
+            "Show the locked visual beat as one concrete image. "
+            "If the beat is abstract, use one simple real-world editorial visual."
         ),
         "writing_rules": (
-            "Write one English photograph prompt of the locked beat. "
-            "If the beat names a person with a nationality, state that person's "
-            "appearance. If the beat has no person, do not add one. "
-            "If the beat names a military convoy, say armored military trucks. "
-            "Do not add wreckage unless the beat names it. "
-            "Keep the beat verb. A wall safe stays in the wall. "
-            "Do not quote the beat verbatim. Do not mention aspect ratio or "
-            "generation parameters. Return JSON with a single 'prompt' string."
+            "Write ONE concise English image prompt of 20 to 35 words: "
+            "one clear subject, one setting, clear composition and lighting. "
+            "Describe only what should appear. "
+            "For abstract ideas, use one simple concrete editorial visual. "
+            "Never output text overlays, logos, aspect ratios, or generation parameters. "
+            "Return JSON with a single 'prompt' string."
         ),
     }
+    previous = " ".join(str(previous_scene_prompt or "").split())
+    if previous:
+        payload["previous_scene_prompt"] = previous
+        payload["continuity"] = (
+            "Keep lighting and visual tone consistent with the previous scene "
+            "while changing the subject and framing."
+        )
+    return payload
 
 
 class ModelPromptService:
@@ -154,6 +149,10 @@ class ModelPromptService:
         beat: VisualBeat,
     ) -> str:
         parts = [LOCKED_BEAT_INSTRUCTION]
+        model_key = str(profile.get("model_key") or "")
+        style_instruction = visual_style_instruction(self.visual_style_key, model_key)
+        if style_instruction:
+            parts.append(style_instruction)
         model_instruction = str(
             profile.get("model_instruction") or profile.get("system_instruction") or ""
         ).strip()
@@ -192,14 +191,20 @@ class ModelPromptService:
         scene: Dict[str, Any],
         model_key: str,
         visual_beats: Sequence[BeatInput],
+        previous_scene_prompt: str = "",
     ) -> List[Dict[str, Any]]:
         """Generate model-specific wording without allowing the model to redefine shots."""
         beats = normalize_stored_beats(visual_beats)
         if not beats:
             beats = [fallback_beat(str(scene.get("text") or ""))]
         rows = []
+        previous = previous_scene_prompt
         for index, beat in enumerate(beats, 1):
-            rows.append(self.prompt_row_for_beat(scene, model_key, beat, index))
+            row = self.prompt_row_for_beat(
+                scene, model_key, beat, index, previous_scene_prompt=previous
+            )
+            rows.append(row)
+            previous = str(row.get("text") or previous)
         return rows
 
     def prompt_row_for_beat(
@@ -208,10 +213,11 @@ class ModelPromptService:
         model_key: str,
         visual_beat: BeatInput,
         beat_index: int,
+        previous_scene_prompt: str = "",
     ) -> Dict[str, Any]:
         beat = VisualBeat.from_stored(visual_beat) or fallback_beat(str(scene.get("text") or ""))
         prompt, source, error = self._generate_prompt_for_beat(
-            scene, self.load_profile(model_key), beat
+            scene, self.load_profile(model_key), beat, previous_scene_prompt
         )
         row = {
             "id": f"scene_{int(scene['id']):03d}_beat_{int(beat_index):02d}_{model_key}",
@@ -231,6 +237,7 @@ class ModelPromptService:
         scene: Dict[str, Any],
         model_key: str,
         visual_beat: BeatInput,
+        previous_scene_prompt: str = "",
     ) -> Tuple[str, str, str]:
         """Generate one replacement prompt while keeping the selected visual beat fixed.
 
@@ -241,7 +248,9 @@ class ModelPromptService:
         beat = VisualBeat.from_stored(visual_beat)
         if beat is None:
             beat = fallback_beat(str(scene.get("text") or ""))
-        return self._generate_prompt_for_beat(scene, profile, beat)
+        return self._generate_prompt_for_beat(
+            scene, profile, beat, previous_scene_prompt
+        )
 
     def _chat_prompt(self, system_instruction: str, user_content: str) -> str:
         from prompts.ollama_runtime import chat_json_object
@@ -275,9 +284,13 @@ class ModelPromptService:
         scene: Dict[str, Any],
         profile: Dict[str, Any],
         beat: VisualBeat,
+        previous_scene_prompt: str = "",
     ) -> Tuple[str, str, str]:
         model_key = str(profile.get("model_key", ""))
-        user_payload = json.dumps(build_prompt_user_payload(scene, beat), ensure_ascii=False)
+        user_payload = json.dumps(
+            build_prompt_user_payload(scene, beat, previous_scene_prompt),
+            ensure_ascii=False,
+        )
         system_instruction = self._system_instruction_for_beat(profile, beat)
         profile_text = self._profile_text_for_grounding(beat)
         style_anchor = visual_style_prompt_anchor(self.visual_style_key, model_key)
@@ -291,7 +304,7 @@ class ModelPromptService:
                 ), "generated", ""
             logger.info("Prompt failed grounding (%s); retrying once", result.summary())
             retry_payload = json.dumps({
-                **build_prompt_user_payload(scene, beat),
+                **build_prompt_user_payload(scene, beat, previous_scene_prompt),
                 "correction": retry_instruction(result),
                 "previous_prompt": prompt,
             }, ensure_ascii=False)
@@ -304,8 +317,11 @@ class ModelPromptService:
             error = (
                 retry_result.summary() if retry_prompt else result.summary()
             ) or "empty retry"
-            logger.warning("Prompt still ungrounded after retry (%s); keeping locked beat", error)
-            return str(beat.beat or "").strip(), "ungrounded", error
+            kept = retry_prompt or prompt or str(beat.beat or "").strip()
+            logger.warning("Prompt still ungrounded after retry (%s); keeping a styled fallback", error)
+            return self._finalize_prompt(
+                kept, beat, style_anchor, model_key
+            ), "ungrounded", error
         except Exception:
             logger.exception("Locked prompt generation failed; using beat template")
             return self._template_prompt(scene, profile, beat), "fallback", ""

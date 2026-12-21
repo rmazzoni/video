@@ -22,6 +22,10 @@ _LEGACY_STYLE_ANCHORS = (
     "Photographic scene, realistic materials, directional light, spatial depth.",
     "Clear photograph, distinct faces, natural materials, directional room light.",
     "Precise photographic scene, realistic surfaces, directional light.",
+    "Sharp photograph, clear air, simple staging.",
+    "Sharp photograph, clear air, tactile materials, directional daylight, fine detail.",
+    "Sharp photograph, clear air, directional daylight, fine detail.",
+    "Sharp photograph, clear air, one lighting direction, fine detail.",
 )
 
 _HAZE_RE = re.compile(
@@ -147,12 +151,24 @@ def structure_prompt_for_model(prompt_text: str, model_type: str, style_preset: 
 
     if not str(prompt_text or "").strip():
         return ""
-    from prompts.visual_styles import prompt_is_rome_softly
+    from prompts.visual_styles import (
+        prompt_is_mazzoni_editorial,
+        prompt_is_rome_softly,
+        visual_style_prompt_anchor,
+    )
 
     # Rome Softly prompts are written by hand, scene first, style sentence last.
     # The photographic face clause and "sharp focus, clear air" undo that look.
     if prompt_is_rome_softly(prompt_text):
         return strip_haze_phrases(prompt_text)
+    if prompt_is_mazzoni_editorial(prompt_text):
+        model_key = _MODEL_TYPE_KEYS.get(str(model_type or "").lower(), "")
+        scene, _illustration = strip_known_style_anchors(prompt_text)
+        scene = strip_haze_phrases(scene)
+        return join_prompt_parts(
+            scene,
+            visual_style_prompt_anchor("mazzoni_editorial", model_key),
+        )
     model = str(model_type or "").lower()
     model_key = _MODEL_TYPE_KEYS.get(model, "")
     is_schnell = model in {"flux-schnell", "schnell"}
