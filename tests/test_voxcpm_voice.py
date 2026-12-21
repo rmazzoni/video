@@ -40,6 +40,8 @@ from narration.voxcpm_voice import (
 from narration.voxcpm_voice_worker import (
     _cached_prompt_cache,
     _clean_tts_text,
+    _disable_cudagraphs,
+    _enable_cudagraphs,
     _generate_chunk,
     _merge_lora_weights,
     split_paragraph,
@@ -60,14 +62,22 @@ def _module_imports(path: Path):
 
 class ItalianVoiceContractTests(unittest.TestCase):
     def test_worker_stays_out_of_the_app_process(self):
+        saved = {name: sys.modules.get(name) for name in ("voxcpm", "torch", "frontend")}
         sys.modules.pop("voxcpm", None)
         sys.modules.pop("torch", None)
         sys.modules.pop("frontend", None)
-        import narration.voxcpm_voice_worker  # noqa: F401
-        import narration.voxcpm_voice  # noqa: F401
-        self.assertNotIn("voxcpm", sys.modules)
-        self.assertNotIn("torch", sys.modules)
-        self.assertNotIn("frontend", sys.modules)
+        try:
+            import narration.voxcpm_voice_worker  # noqa: F401
+            import narration.voxcpm_voice  # noqa: F401
+            self.assertNotIn("voxcpm", sys.modules)
+            self.assertNotIn("torch", sys.modules)
+            self.assertNotIn("frontend", sys.modules)
+        finally:
+            for name, module in saved.items():
+                if module is None:
+                    sys.modules.pop(name, None)
+                else:
+                    sys.modules[name] = module
         for path in (Path(worker.__file__), Path(voice.__file__)):
             imported = _module_imports(path)
             self.assertFalse(any(name.split(".")[0] in {"voxcpm", "torch", "frontend"} for name in imported))
@@ -76,7 +86,12 @@ class ItalianVoiceContractTests(unittest.TestCase):
         self.assertIn("optimize=False", source)
         self.assertNotIn("VOXCPM_OPTIMIZE", source)
         self.assertNotIn("triton", source.lower())
+        self.assertIn('backend="cudagraphs"', source)
+        self.assertIn("_enable_cudagraphs", source)
+        self.assertIn("_disable_cudagraphs", source)
+        self.assertIn("VID_VOXCPM_CUDAGRAPHS", source)
         self.assertIn("_merge_lora_weights", source)
+        self.assertLess(source.index("_merge_lora_weights(model)"), source.index("_enable_cudagraphs(model, job)"))
         self.assertIn("build_prompt_cache", source)
         self.assertIn("generate_with_prompt_cache", source)
         self.assertIn("reference_wav_path=ref_audio", source)
@@ -483,6 +498,126 @@ class VoxCPMSpeedupTests(unittest.TestCase):
         self.assertTrue(seen["retry_badcase"])
         self.assertEqual(seen["max_len"], 4096)
         self.assertEqual(seen["seed"], 1234)
+
+
+def _fake_cudagraph_model():
+    class FeatDecoder:
+        def __init__(self):
+            self.estimator = lambda value: value
+
+    class LM:
+        def forward_step(self, value):
+            return value
+
+    tts = type("TTS", (), {})()
+    tts.base_lm = LM()
+    tts.residual_lm = LM()
+    tts.feat_encoder = lambda value: value
+    tts.feat_decoder = FeatDecoder()
+    return type("Model", (), {"tts_model": tts})()
+
+
+class CudaGraphWorkerTests(unittest.TestCase):
+    def test_cudagraphs_are_enabled_by_default(self):
+        model = _fake_cudagraph_model()
+        originals = {
+            "base": model.tts_model.base_lm.forward_step,
+            "residual": model.tts_model.residual_lm.forward_step,
+            "encoder": model.tts_model.feat_encoder,
+            "estimator": model.tts_model.feat_decoder.estimator,
+        }
+        with patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("VID_VOXCPM_CUDAGRAPHS", None)
+            wrapped = _enable_cudagraphs(model, {})
+        self.assertEqual(wrapped, 4)
+        self.assertTrue(model.tts_model._cudagraphs_active)
+        self.assertIs(model.tts_model._feat_encoder_raw, originals["encoder"])
+        self.assertIsNot(model.tts_model.feat_encoder, originals["encoder"])
+        self.assertIsNot(model.tts_model.feat_decoder.estimator, originals["estimator"])
+        self.assertIs(
+            model.tts_model._cudagraph_originals["base_lm.forward_step"].__func__,
+            originals["base"].__func__,
+        )
+
+    def test_cudagraphs_disable_from_env_or_job(self):
+        for env_value in ("0", "false", "NO", "Off"):
+            model = _fake_cudagraph_model()
+            original = model.tts_model.feat_encoder
+            with patch.dict(os.environ, {"VID_VOXCPM_CUDAGRAPHS": env_value}):
+                wrapped = _enable_cudagraphs(model, {})
+            self.assertEqual(wrapped, 0)
+            self.assertFalse(model.tts_model._cudagraphs_active)
+            self.assertIs(model.tts_model.feat_encoder, original)
+        model = _fake_cudagraph_model()
+        original = model.tts_model.feat_encoder
+        with patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("VID_VOXCPM_CUDAGRAPHS", None)
+            wrapped = _enable_cudagraphs(model, {"cudagraphs": False})
+        self.assertEqual(wrapped, 0)
+        self.assertFalse(model.tts_model._cudagraphs_active)
+        self.assertIs(model.tts_model.feat_encoder, original)
+
+    def test_wrap_failure_restores_originals_and_stays_eager(self):
+        model = _fake_cudagraph_model()
+        originals = {
+            "base": model.tts_model.base_lm.forward_step,
+            "encoder": model.tts_model.feat_encoder,
+            "estimator": model.tts_model.feat_decoder.estimator,
+        }
+
+        def boom(*_args, **_kwargs):
+            raise RuntimeError("compile failed")
+
+        with patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("VID_VOXCPM_CUDAGRAPHS", None)
+            with patch("torch.compile", side_effect=boom):
+                wrapped = _enable_cudagraphs(model, {})
+        self.assertEqual(wrapped, 0)
+        self.assertFalse(model.tts_model._cudagraphs_active)
+        self.assertIs(
+            model.tts_model.base_lm.forward_step.__func__,
+            originals["base"].__func__,
+        )
+        self.assertIs(model.tts_model.feat_encoder, originals["encoder"])
+        self.assertIs(model.tts_model.feat_decoder.estimator, originals["estimator"])
+
+    def test_runtime_failure_falls_back_to_eager_and_retries(self):
+        model = _fake_cudagraph_model()
+        with patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("VID_VOXCPM_CUDAGRAPHS", None)
+            _enable_cudagraphs(model, {})
+        compiled = model.tts_model.feat_encoder
+        calls = {"count": 0}
+
+        class FakeWav:
+            def squeeze(self, _dim):
+                return self
+
+            def cpu(self):
+                return self
+
+            def numpy(self):
+                return [0.2, 0.3]
+
+        def generate_with_prompt_cache(**_kwargs):
+            calls["count"] += 1
+            if calls["count"] == 1:
+                raise RuntimeError("CUDA graph capture failed")
+            return FakeWav(), None, None
+
+        model.tts_model.generate_with_prompt_cache = generate_with_prompt_cache
+        audio = _generate_chunk(model, "Ciao.", {"mode": "ref"}, 1.8, 18, 1234)
+        self.assertEqual(list(audio), [0.2, 0.3])
+        self.assertEqual(calls["count"], 2)
+        self.assertFalse(model.tts_model._cudagraphs_active)
+        self.assertIs(model.tts_model.feat_encoder, model.tts_model._cudagraph_originals["feat_encoder"])
+        self.assertIsNot(compiled, model.tts_model.feat_encoder)
+        self.assertIs(
+            model.tts_model.base_lm.forward_step.__func__,
+            model.tts_model._cudagraph_originals["base_lm.forward_step"].__func__,
+        )
+        _disable_cudagraphs(model)
+        self.assertFalse(model.tts_model._cudagraphs_active)
 
 
 if __name__ == "__main__":

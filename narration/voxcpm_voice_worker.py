@@ -92,6 +92,107 @@ def _iter_lora_modules(tts_model):
     return [module for module in tts_model.modules() if isinstance(module, LoRALinear)]
 
 
+_CUDAGRAPH_OFF = {"0", "false", "no", "off"}
+_CUDAGRAPH_TARGETS = (
+    "base_lm.forward_step",
+    "residual_lm.forward_step",
+    "feat_encoder",
+    "feat_decoder.estimator",
+)
+
+
+def _cudagraphs_requested(job: dict | None = None) -> bool:
+    if job is not None and job.get("cudagraphs") is False:
+        return False
+    flag = os.environ.get("VID_VOXCPM_CUDAGRAPHS", "").strip().lower()
+    return flag not in _CUDAGRAPH_OFF
+
+
+def _cudagraph_target(tts_model, name: str):
+    if name == "base_lm.forward_step":
+        return tts_model.base_lm.forward_step
+    if name == "residual_lm.forward_step":
+        return tts_model.residual_lm.forward_step
+    if name == "feat_encoder":
+        return tts_model.feat_encoder
+    if name == "feat_decoder.estimator":
+        return tts_model.feat_decoder.estimator
+    raise KeyError(name)
+
+
+def _set_cudagraph_target(tts_model, name: str, value) -> None:
+    if name == "base_lm.forward_step":
+        tts_model.base_lm.forward_step = value
+        return
+    if name == "residual_lm.forward_step":
+        tts_model.residual_lm.forward_step = value
+        return
+    if name == "feat_encoder":
+        tts_model.feat_encoder = value
+        return
+    if name == "feat_decoder.estimator":
+        tts_model.feat_decoder.estimator = value
+        return
+    raise KeyError(name)
+
+
+def _restore_cudagraph_originals(tts_model) -> None:
+    originals = getattr(tts_model, "_cudagraph_originals", None)
+    if not originals:
+        return
+    for name, fn in originals.items():
+        _set_cudagraph_target(tts_model, name, fn)
+
+
+def _enable_cudagraphs(model, job: dict | None = None) -> int:
+    """Wrap the four VoxCPM2 hot paths with CUDA graphs. No extra compiler backend."""
+    tts_model = model.tts_model
+    tts_model._cudagraphs_active = False
+    if not _cudagraphs_requested(job):
+        print("CUDA graphs disabled", file=sys.stderr, flush=True)
+        return 0
+    originals = {name: _cudagraph_target(tts_model, name) for name in _CUDAGRAPH_TARGETS}
+    tts_model._cudagraph_originals = originals
+    tts_model._feat_encoder_raw = originals["feat_encoder"]
+    try:
+        import torch
+
+        wrapped = 0
+        for name, fn in originals.items():
+            _set_cudagraph_target(
+                tts_model,
+                name,
+                torch.compile(fn, backend="cudagraphs", fullgraph=True),
+            )
+            wrapped += 1
+        tts_model._cudagraphs_active = True
+        print(f"CUDA graphs enabled ({wrapped} targets)", file=sys.stderr, flush=True)
+        return wrapped
+    except Exception as exc:
+        _restore_cudagraph_originals(tts_model)
+        tts_model._cudagraphs_active = False
+        print(
+            f"Warning: CUDA graphs wrap failed ({exc}); continuing in eager mode",
+            file=sys.stderr,
+            flush=True,
+        )
+        return 0
+
+
+def _disable_cudagraphs(model) -> None:
+    """Restore eager methods and drop CUDA graph memory."""
+    tts_model = model.tts_model
+    _restore_cudagraph_originals(tts_model)
+    tts_model._cudagraphs_active = False
+    try:
+        import torch
+
+        if torch.cuda.is_available():
+            torch.cuda.empty_cache()
+    except Exception:
+        pass
+
+
 def _merge_lora_weights(model) -> int:
     """Fold LoRA adapters into the base Linear weights once after load."""
     import torch
@@ -144,7 +245,7 @@ def _cached_prompt_cache(model, ref_audio: str, ref_text: str):
     return cache
 
 
-def _generate_chunk(model, text: str, prompt_cache, cfg: float, steps: int, seed):
+def _generate_chunk_once(model, text: str, prompt_cache, cfg: float, steps: int, seed):
     wav, _, _ = model.tts_model.generate_with_prompt_cache(
         target_text=_clean_tts_text(text),
         prompt_cache=prompt_cache,
@@ -155,6 +256,17 @@ def _generate_chunk(model, text: str, prompt_cache, cfg: float, steps: int, seed
         seed=seed,
     )
     return wav.squeeze(0).cpu().numpy()
+
+
+def _generate_chunk(model, text: str, prompt_cache, cfg: float, steps: int, seed):
+    try:
+        return _generate_chunk_once(model, text, prompt_cache, cfg, steps, seed)
+    except Exception:
+        if not getattr(model.tts_model, "_cudagraphs_active", False):
+            raise
+        print("CUDA graphs failed, falling back to eager mode", file=sys.stderr, flush=True)
+        _disable_cudagraphs(model)
+        return _generate_chunk_once(model, text, prompt_cache, cfg, steps, seed)
 
 
 def _load_model(job: dict):
@@ -179,6 +291,7 @@ def _load_model(job: dict):
             lora_weights_path=str(job["lora"]),
         )
         _merge_lora_weights(model)
+        _enable_cudagraphs(model, job)
         return model
     except Exception as exc:
         message = str(exc)
