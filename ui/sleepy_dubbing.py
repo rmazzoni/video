@@ -1366,8 +1366,19 @@ class SleepyDubbingTab(QWidget):
             self._select_scene(sid)
             QPlainTextEdit.focusInEvent(edit, event)
 
+        def _on_key(event, sid=scene_id, edit=editor):
+            mods = event.modifiers() & ~Qt.KeyboardModifier.KeypadModifier
+            if (
+                event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter)
+                and mods == Qt.KeyboardModifier.ControlModifier
+            ):
+                self.split_paragraph_at_cursor(sid)
+                return
+            QPlainTextEdit.keyPressEvent(edit, event)
+
         editor.textChanged.connect(_on_text)
         editor.focusInEvent = _on_focus
+        editor.keyPressEvent = _on_key
         editor.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         editor.customContextMenuRequested.connect(
             lambda pos, edit=editor: self._context_menu(edit, pos)
@@ -1936,6 +1947,40 @@ class SleepyDubbingTab(QWidget):
             chapters, scenes, [], focus=chapter_index, select_id=new_id,
         )
         self._status.setText(f"Added empty paragraph {new_id:03d}.")
+
+    def split_paragraph_at_cursor(self, scene_id: int) -> None:
+        if self._synthesis_busy or scene_id not in self._editors:
+            return
+        editor = self._editors[scene_id]
+        text = editor.toPlainText()
+        position = max(0, min(int(editor.textCursor().position()), len(text)))
+        left = text[:position].strip()
+        right = text[position:].strip()
+        if not left or not right:
+            self._status.setText("Place the cursor inside the paragraph to split it.")
+            return
+        chapter_index, insert_at = self._chapter_of(scene_id)
+        new_id = self._fresh_scene_id()
+        chapters = [
+            {"title": chapter["title"], "scene_ids": list(chapter["scene_ids"])}
+            for chapter in self._chapters
+        ]
+        chapters[chapter_index]["scene_ids"].insert(insert_at + 1, new_id)
+        scenes = []
+        for row in self._current_scene_rows():
+            row = dict(row)
+            if int(row["id"]) == int(scene_id):
+                row["text"] = left
+                scenes.append(row)
+                scenes.append({"id": new_id, "text": right, "caption": ""})
+            else:
+                scenes.append(row)
+        self._rewrite_paragraphs(
+            chapters, scenes, [], focus=chapter_index, select_id=new_id,
+        )
+        self._status.setText(
+            f"Split paragraph {scene_id:03d} into {scene_id:03d} and {new_id:03d}."
+        )
 
     def delete_paragraph(self, scene_id: int) -> None:
         if self._synthesis_busy or scene_id not in self._editors:

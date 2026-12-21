@@ -1593,6 +1593,100 @@ class SleepyPanelTests(unittest.TestCase):
         panel.deleteLater()
         app.processEvents()
 
+    def test_ctrl_enter_splits_a_paragraph_at_the_cursor(self):
+        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+        import yaml
+        from PyQt6.QtCore import Qt
+        from PyQt6.QtGui import QTextCursor
+        from PyQt6.QtTest import QTest
+        from PyQt6.QtWidgets import QApplication
+        from ui.pipeline_controller import PipelineController
+        from ui.sleepy_panel import SleepyPanel
+
+        app = QApplication.instance() or QApplication([])
+        panel = SleepyPanel(PipelineController())
+        dubbing = panel._dubbing
+        with tempfile.TemporaryDirectory() as folder:
+            audio = os.path.join(folder, "output", "audio")
+            os.makedirs(audio, exist_ok=True)
+            Path(os.path.join(folder, "output", "scenes.yaml")).write_text(
+                "scenes:\n"
+                "- {id: 1, text: Prima parte. Seconda parte.}\n"
+                "- {id: 2, text: Terza frase.}\n",
+                encoding="utf-8",
+            )
+            Path(os.path.join(audio, "scene_001.mp3")).write_bytes(b"spoken")
+            Path(os.path.join(folder, "output", "dubbing.yaml")).write_text(
+                "1:\n"
+                "  original: Prima parte. Seconda parte.\n"
+                "  dubbed: Prima parte. Seconda parte.\n"
+                "  spoken: Prima parte. Seconda parte.\n"
+                "  spoken_voice: Italian\n",
+                encoding="utf-8",
+            )
+            panel._project = folder
+            panel.resize(1100, 700)
+            panel.show()
+            dubbing.load_from_scenes()
+            app.processEvents()
+            dubbing._select_scene(1)
+            editor = dubbing._editors[1]
+            editor.setFocus()
+            app.processEvents()
+            cursor = editor.textCursor()
+            cursor.setPosition(0)
+            editor.setTextCursor(cursor)
+            QTest.keyClick(editor, Qt.Key.Key_Return, Qt.KeyboardModifier.ControlModifier)
+            app.processEvents()
+            self.assertEqual(dubbing._scene_order(), [1, 2])
+            self.assertEqual(
+                dubbing._editors[1].toPlainText().strip(),
+                "Prima parte. Seconda parte.",
+            )
+            self.assertIn("inside the paragraph", dubbing._status.text())
+
+            editor = dubbing._editors[1]
+            editor.setFocus()
+            cursor = editor.textCursor()
+            cursor.setPosition(len("Prima parte. "))
+            editor.setTextCursor(cursor)
+            QTest.keyClick(editor, Qt.Key.Key_Return, Qt.KeyboardModifier.ControlModifier)
+            app.processEvents()
+            self.assertEqual(dubbing._scene_order(), [1, 3, 2])
+            self.assertEqual(dubbing._editors[1].toPlainText().strip(), "Prima parte.")
+            self.assertEqual(dubbing._editors[3].toPlainText().strip(), "Seconda parte.")
+            self.assertEqual(dubbing._editors[2].toPlainText().strip(), "Terza frase.")
+            self.assertEqual(dubbing._selected_sid, 3)
+            self.assertTrue(os.path.isfile(os.path.join(audio, "scene_001.mp3")))
+            self.assertEqual(dubbing._state(1), "to_redub")
+            self.assertEqual(dubbing._state(3), "not_dubbed")
+            saved = yaml.safe_load(
+                Path(os.path.join(folder, "output", "scenes.yaml")).read_text(
+                    encoding="utf-8"
+                )
+            )
+            self.assertEqual([row["id"] for row in saved["scenes"]], [1, 3, 2])
+            self.assertEqual(saved["scenes"][0]["text"], "Prima parte.")
+            self.assertEqual(saved["scenes"][1]["text"], "Seconda parte.")
+            chapters = yaml.safe_load(
+                Path(os.path.join(folder, "output", "chapters.yaml")).read_text(
+                    encoding="utf-8"
+                )
+            )
+            self.assertEqual(chapters["chapters"][0]["scene_ids"], [1, 3, 2])
+
+            editor = dubbing._editors[1]
+            editor.setFocus()
+            cursor = editor.textCursor()
+            cursor.movePosition(QTextCursor.MoveOperation.End)
+            editor.setTextCursor(cursor)
+            QTest.keyClick(editor, Qt.Key.Key_Enter, Qt.KeyboardModifier.ControlModifier)
+            app.processEvents()
+            self.assertEqual(dubbing._scene_order(), [1, 3, 2])
+            self.assertEqual(dubbing._editors[1].toPlainText().strip(), "Prima parte.")
+        panel.deleteLater()
+        app.processEvents()
+
     def test_new_chapter_keeps_the_current_paragraphs(self):
         os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
         import yaml
