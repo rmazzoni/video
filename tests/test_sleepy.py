@@ -1699,6 +1699,60 @@ class SleepyPanelTests(unittest.TestCase):
         panel.deleteLater()
         app.processEvents()
 
+    def test_leaving_a_paragraph_editor_saves_the_modified_text(self):
+        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+        import yaml
+        from PyQt6.QtWidgets import QApplication
+        from ui.pipeline_controller import PipelineController
+        from ui.sleepy_panel import SleepyPanel
+
+        app = QApplication.instance() or QApplication([])
+        panel = SleepyPanel(PipelineController())
+        dubbing = panel._dubbing
+        with tempfile.TemporaryDirectory() as folder:
+            os.makedirs(os.path.join(folder, "output"), exist_ok=True)
+            Path(os.path.join(folder, "output", "scenes.yaml")).write_text(
+                "scenes:\n"
+                "- {id: 1, text: Prima frase.}\n"
+                "- {id: 2, text: Seconda frase.}\n",
+                encoding="utf-8",
+            )
+            panel._project = folder
+            panel.resize(1100, 700)
+            panel.show()
+            dubbing.load_from_scenes()
+            app.processEvents()
+            dubbing.save(quiet=True)
+            editor = dubbing._editors[1]
+            editor.setFocus()
+            app.processEvents()
+            editor.setPlainText("Prima frase modificata.")
+            app.processEvents()
+            self.assertTrue(dubbing._has_unsaved)
+            before = yaml.safe_load(
+                Path(os.path.join(folder, "output", "dubbing.yaml")).read_text(
+                    encoding="utf-8"
+                )
+            )
+            self.assertEqual(before[1]["dubbed"], "Prima frase.")
+            editor.clearFocus()
+            app.processEvents()
+            self.assertFalse(dubbing._has_unsaved)
+            saved = yaml.safe_load(
+                Path(os.path.join(folder, "output", "dubbing.yaml")).read_text(
+                    encoding="utf-8"
+                )
+            )
+            self.assertEqual(saved[1]["dubbed"], "Prima frase modificata.")
+            self.assertEqual(saved[2]["dubbed"], "Seconda frase.")
+            dubbing.load_from_scenes()
+            self.assertEqual(
+                dubbing._editors[1].toPlainText().strip(),
+                "Prima frase modificata.",
+            )
+        panel.deleteLater()
+        app.processEvents()
+
     def test_new_chapter_keeps_the_current_paragraphs(self):
         os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
         import yaml

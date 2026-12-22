@@ -1366,6 +1366,10 @@ class SleepyDubbingTab(QWidget):
             self._select_scene(sid)
             QPlainTextEdit.focusInEvent(edit, event)
 
+        def _on_blur(event, edit=editor):
+            QPlainTextEdit.focusOutEvent(edit, event)
+            self._save_after_edit()
+
         def _on_key(event, sid=scene_id, edit=editor):
             mods = event.modifiers() & ~Qt.KeyboardModifier.KeypadModifier
             if (
@@ -1378,6 +1382,7 @@ class SleepyDubbingTab(QWidget):
 
         editor.textChanged.connect(_on_text)
         editor.focusInEvent = _on_focus
+        editor.focusOutEvent = _on_blur
         editor.keyPressEvent = _on_key
         editor.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         editor.customContextMenuRequested.connect(
@@ -1844,6 +1849,10 @@ class SleepyDubbingTab(QWidget):
             background, hover, enabled = "#27ae60", "#1e8449", True
         self._save_btn.setEnabled(enabled and not self._synthesis_busy)
         self._save_btn.setStyleSheet(_BTN_SS.format(bg=background, hv=hover))
+
+    def _save_after_edit(self) -> None:
+        if self._has_unsaved and self._editors and self.project():
+            self.save(quiet=True)
 
     def _fresh_scene_id(self) -> int:
         highest = 0
