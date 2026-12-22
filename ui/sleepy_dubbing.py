@@ -151,6 +151,7 @@ class _SpellHighlighter(QSyntaxHighlighter):
         "config", "spell_custom_words.txt",
     )
     _custom_words: set[str] = set()
+    _shared_checkers: dict = {}
 
     @classmethod
     def _load_custom_words(cls) -> set[str]:
@@ -207,9 +208,13 @@ class _SpellHighlighter(QSyntaxHighlighter):
     def set_language(self, language: str) -> None:
         try:
             from spellchecker import SpellChecker
-            self._checker = SpellChecker(language=language)
+            checker = _SpellHighlighter._shared_checkers.get(language)
+            if checker is None:
+                checker = SpellChecker(language=language)
+                _SpellHighlighter._shared_checkers[language] = checker
             if _SpellHighlighter._custom_words:
-                self._checker.word_frequency.load_words(_SpellHighlighter._custom_words)
+                checker.word_frequency.load_words(_SpellHighlighter._custom_words)
+            self._checker = checker
         except Exception:
             self._checker = None
         self.rehighlight()
@@ -1885,6 +1890,136 @@ class SleepyDubbingTab(QWidget):
                 continue
         return highest + 1
 
+    def _apply_card_record(self, scene_id: int, entry: dict) -> None:
+        entry = entry if isinstance(entry, dict) else {}
+        rate = entry.get("rate_pct")
+        if rate is None:
+            self._rates.pop(scene_id, None)
+        else:
+            try:
+                self._rates[scene_id] = int(rate)
+            except (TypeError, ValueError):
+                self._rates.pop(scene_id, None)
+        spoken = entry.get("spoken")
+        if isinstance(spoken, str):
+            self._spoken[scene_id] = spoken
+        else:
+            self._spoken.pop(scene_id, None)
+        voice = str(entry.get("spoken_voice") or "").strip()
+        if voice:
+            self._spoken_voice[scene_id] = voice
+        else:
+            self._spoken_voice.pop(scene_id, None)
+        seed = entry.get("seed")
+        if seed is None:
+            self._seeds.pop(scene_id, None)
+        else:
+            try:
+                self._seeds[scene_id] = int(seed)
+            except (TypeError, ValueError):
+                self._seeds.pop(scene_id, None)
+        self._has_record[scene_id] = bool(entry)
+
+    def _drop_paragraph_card(self, scene_id: int) -> None:
+        card = self._cards.pop(scene_id, None)
+        if card is not None:
+            self._cards_layout.removeWidget(card)
+            card.hide()
+            card.deleteLater()
+        for store in (
+            self._editors,
+            self._preview_buttons,
+            self._dirty,
+            self._highlighters,
+            self._speed_labels,
+            self._duration_labels,
+            self._image_labels,
+            self._tool_rows,
+            self._rates,
+            self._bookmarks,
+            self._spoken,
+            self._spoken_voice,
+            self._seeds,
+            self._regen_buttons,
+            self._merge_buttons,
+            self._undo_merge_buttons,
+            self._up_buttons,
+            self._down_buttons,
+            self._has_record,
+            self._baseline,
+            self._sent_text,
+        ):
+            store.pop(scene_id, None)
+
+    def _sync_paragraph_cards(self, scenes: list, snapshot: dict) -> None:
+        wanted = []
+        by_id = {}
+        for scene in scenes or []:
+            if not isinstance(scene, dict) or "id" not in scene:
+                continue
+            try:
+                scene_id = int(scene["id"])
+            except (TypeError, ValueError):
+                continue
+            wanted.append(scene_id)
+            by_id[scene_id] = scene
+        for scene_id in list(self._editors):
+            if scene_id not in by_id:
+                self._drop_paragraph_card(scene_id)
+        for scene_id in wanted:
+            scene = by_id[scene_id]
+            text = str(scene.get("text") or "")
+            entry = _yaml_entry(snapshot, scene_id)
+            if scene_id not in self._editors:
+                self._add_card(scene_id, text, entry)
+                self._update_segment_badges(scene_id)
+                continue
+            editor = self._editors[scene_id]
+            previous_text = editor.toPlainText()
+            previous_spoken = self._spoken.get(scene_id)
+            previous_voice = self._spoken_voice.get(scene_id)
+            previous_record = bool(self._has_record.get(scene_id, False))
+            previous_rate = self._rates.get(scene_id)
+            self._apply_card_record(scene_id, entry)
+            text_changed = previous_text != text
+            if text_changed:
+                editor.setPlainText(text)
+            self._baseline[scene_id] = editor.toPlainText().strip()
+            reference = (
+                self._spoken[scene_id]
+                if scene_id in self._spoken
+                else self._baseline.get(scene_id, "")
+            )
+            self._dirty[scene_id] = editor.toPlainText().strip() != str(reference).strip()
+            record_changed = (
+                previous_spoken != self._spoken.get(scene_id)
+                or previous_voice != self._spoken_voice.get(scene_id)
+                or previous_record != bool(self._has_record.get(scene_id, False))
+                or previous_rate != self._rates.get(scene_id)
+            )
+            if text_changed or record_changed:
+                self._apply_card_state(scene_id)
+                if self._state(scene_id) == "to_redub":
+                    self._dirty[scene_id] = True
+                self._update_segment_badges(scene_id)
+            elif self._state(scene_id) == "to_redub":
+                self._dirty[scene_id] = True
+        order = self._scene_order()
+        last_index = len(order) - 1
+        for index, scene_id in enumerate(order):
+            merge = self._merge_buttons.get(scene_id)
+            if merge is not None:
+                merge.setEnabled(index < last_index and not self._synthesis_busy)
+        undo_on = bool(self._merge_undos) and not self._synthesis_busy
+        for button in self._undo_merge_buttons.values():
+            button.setEnabled(undo_on)
+        self._sync_paragraph_move_buttons()
+        self._update_chapter_marks()
+        self._update_total_duration()
+        self._has_unsaved = False
+        self._update_save_btn()
+        self._update_dub_btn()
+
     def _store_paragraphs(self, scenes: list) -> list:
         from sleepy.chapter import narration_path, scenes_path, store_scenes, write_text
 
@@ -1936,15 +2071,22 @@ class SleepyDubbingTab(QWidget):
             for scene in scenes
             if str(scene.get("text") or "").strip()
         )
-        self._show_imported(
-            scenes,
-            language,
-            narration,
-            reset_chapters=False,
-            focus=self._chapter_index,
-            existing=snapshot,
-            select_id=select_id,
-        )
+        self.host._scenes = scenes
+        script = getattr(self.host, "_script", None)
+        if script is not None and getattr(self.host, "_shown_language", "") == language:
+            script.blockSignals(True)
+            script.setPlainText(narration)
+            script.blockSignals(False)
+        if hasattr(self.host, "_update_counts"):
+            self.host._update_counts()
+        self._sync_paragraph_cards(scenes, snapshot)
+        self._refresh_chapter_list()
+        self._show_chapter(self._chapter_index)
+        if self._editors:
+            self.save(quiet=True)
+        if select_id in self._editors:
+            self._reveal_scene(int(select_id))
+            self._select_scene(int(select_id))
 
     def add_paragraph_after(self, scene_id: int) -> None:
         if self._synthesis_busy or scene_id not in self._editors:

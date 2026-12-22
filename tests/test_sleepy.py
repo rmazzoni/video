@@ -1577,9 +1577,13 @@ class SleepyPanelTests(unittest.TestCase):
             self.assertFalse(dubbing._tool_rows[1].isHidden())
             self.assertTrue(dubbing._merge_buttons[3].isEnabled() is False)
 
+            kept_editor = dubbing._editors[1]
+            kept_card = dubbing._cards[3]
             dubbing.merge_paragraph_with_next(1)
             self.assertEqual(dubbing._scene_order(), [1, 3])
             self.assertEqual(dubbing._editors[1].toPlainText().strip(), "Prima frase. Seconda frase.")
+            self.assertIs(dubbing._editors[1], kept_editor)
+            self.assertIs(dubbing._cards[3], kept_card)
             self.assertNotIn(2, dubbing._editors)
             self.assertFalse(os.path.isfile(os.path.join(audio, "scene_002.mp3")))
 
@@ -1662,9 +1666,11 @@ class SleepyPanelTests(unittest.TestCase):
             cursor = editor.textCursor()
             cursor.setPosition(len("Prima parte. "))
             editor.setTextCursor(cursor)
+            kept_editor = dubbing._editors[2]
             QTest.keyClick(editor, Qt.Key.Key_Return, Qt.KeyboardModifier.ControlModifier)
             app.processEvents()
             self.assertEqual(dubbing._scene_order(), [1, 3, 2])
+            self.assertIs(dubbing._editors[2], kept_editor)
             self.assertEqual(dubbing._editors[1].toPlainText().strip(), "Prima parte.")
             self.assertEqual(dubbing._editors[3].toPlainText().strip(), "Seconda parte.")
             self.assertEqual(dubbing._editors[2].toPlainText().strip(), "Terza frase.")
