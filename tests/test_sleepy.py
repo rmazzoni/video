@@ -1705,6 +1705,71 @@ class SleepyPanelTests(unittest.TestCase):
         panel.deleteLater()
         app.processEvents()
 
+    def test_ctrl_a_resets_text_size_in_the_current_chapter(self):
+        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+        from PyQt6.QtCore import Qt
+        from PyQt6.QtGui import QShortcut
+        from PyQt6.QtTest import QTest
+        from PyQt6.QtWidgets import QApplication, QLabel
+        from ui.pipeline_controller import PipelineController
+        from ui.sleepy_panel import SleepyPanel
+
+        app = QApplication.instance() or QApplication([])
+        panel = SleepyPanel(PipelineController())
+        dubbing = panel._dubbing
+        self.assertTrue(any(
+            shortcut.key().toString() == "Ctrl+A"
+            for shortcut in dubbing.findChildren(QShortcut)
+        ))
+        with tempfile.TemporaryDirectory() as folder:
+            Path(os.path.join(folder, "output")).mkdir(parents=True)
+            Path(os.path.join(folder, "output", "scenes.yaml")).write_text(
+                "scenes:\n"
+                "- {id: 1, text: Prima frase.}\n"
+                "- {id: 2, text: Seconda frase.}\n"
+                "- {id: 3, text: Terza frase.}\n",
+                encoding="utf-8",
+            )
+            panel._project = folder
+            panel.resize(1100, 700)
+            panel.show()
+            dubbing.load_from_scenes()
+            app.processEvents()
+            dubbing._split_chapter_at(3, "Chiusura")
+            dubbing._show_chapter(0)
+            dubbing._size_sliders[1].setValue(24)
+            dubbing._size_sliders[2].setValue(28)
+            dubbing._size_sliders[3].setValue(30)
+            self.assertEqual(dubbing._size_sliders[1].value(), 24)
+            editor = dubbing._editors[1]
+            editor.setFocus()
+            app.processEvents()
+            QTest.keyClick(editor, Qt.Key.Key_A, Qt.KeyboardModifier.ControlModifier)
+            app.processEvents()
+            self.assertEqual(dubbing._size_sliders[1].value(), 17)
+            self.assertEqual(dubbing._size_sliders[2].value(), 17)
+            self.assertEqual(dubbing._size_sliders[3].value(), 30)
+            dubbing._select_scene(1)
+            size_title = next(
+                label
+                for label in dubbing._tool_rows[1].findChildren(QLabel)
+                if label.text() == "Text size:"
+            )
+            dubbing._size_sliders[1].setValue(22)
+            QTest.mouseClick(size_title, Qt.MouseButton.LeftButton)
+            app.processEvents()
+            self.assertEqual(dubbing._size_sliders[1].value(), 17)
+            dubbing._open_find()
+            dubbing._find_input.setText("frase")
+            dubbing._find_input.setFocus()
+            app.processEvents()
+            QTest.keyClick(dubbing._find_input, Qt.Key.Key_A, Qt.KeyboardModifier.ControlModifier)
+            app.processEvents()
+            self.assertEqual(dubbing._find_input.selectedText(), "frase")
+            self.assertEqual(dubbing._size_sliders[3].value(), 30)
+        panel.deleteLater()
+        app.processEvents()
+
     def test_dictionary_word_ignores_a_following_quote(self):
         from ui.sleepy_dubbing import dictionary_word
 

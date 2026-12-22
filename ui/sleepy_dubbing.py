@@ -593,6 +593,7 @@ class SleepyDubbingTab(QWidget):
         self._undo_merge_buttons: dict = {}
         self._up_buttons: dict = {}
         self._down_buttons: dict = {}
+        self._size_sliders: dict = {}
         self._merge_undos: list = []
         self._sent_text: dict = {}
         self._has_record: dict = {}
@@ -809,6 +810,9 @@ class SleepyDubbingTab(QWidget):
         redub_shortcut = QShortcut(QKeySequence("Ctrl+D"), self)
         redub_shortcut.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
         redub_shortcut.activated.connect(self.redub_selected)
+        reset_size_shortcut = QShortcut(QKeySequence("Ctrl+A"), self)
+        reset_size_shortcut.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
+        reset_size_shortcut.activated.connect(self._on_reset_text_size_shortcut)
 
         self._progress = QProgressBar()
         self._progress.setRange(0, 100)
@@ -974,6 +978,27 @@ class SleepyDubbingTab(QWidget):
             self._update_dub_btn()
             self._update_save_btn()
 
+    def reset_chapter_text_size(self) -> None:
+        """Reset every paragraph in the current chapter to the default 17px."""
+        if not self._chapters:
+            return
+        chapter = self._chapters[max(0, min(self._chapter_index, len(self._chapters) - 1))]
+        for scene_id in chapter.get("scene_ids") or []:
+            slider = self._size_sliders.get(scene_id)
+            if slider is not None:
+                slider.setValue(17)
+        title = str(chapter.get("title") or "this chapter")
+        self._status.setText(f"Text size reset to 17px for {title}.")
+
+    def _on_reset_text_size_shortcut(self) -> None:
+        if self._find_input.hasFocus():
+            self._find_input.selectAll()
+            return
+        if self._replace_input.hasFocus():
+            self._replace_input.selectAll()
+            return
+        self.reset_chapter_text_size()
+
     def note_project_changed(self) -> None:
         self._loaded_for = ""
         self._merge_undos = []
@@ -1051,6 +1076,7 @@ class SleepyDubbingTab(QWidget):
         self._undo_merge_buttons = {}
         self._up_buttons = {}
         self._down_buttons = {}
+        self._size_sliders = {}
         self._sent_text = {}
         self._has_record = {}
         self._baseline = {}
@@ -1219,7 +1245,10 @@ class SleepyDubbingTab(QWidget):
         size_slider.setToolTip("Adjust translated text size for this scene")
         size_title = QLabel("Text size:")
         size_title.setCursor(Qt.CursorShape.PointingHandCursor)
-        size_title.setToolTip("Click to reset text size to 17px")
+        size_title.setToolTip(
+            "Click to reset this paragraph to 17px. Ctrl+A resets every paragraph in this chapter."
+        )
+        self._size_sliders[scene_id] = size_slider
         size_label = QLabel("17px")
         size_label.setFixedWidth(44)
         size_label.setStyleSheet("color:#8E8B90; font-size:12px; background:transparent; border:none;")
@@ -1393,6 +1422,9 @@ class SleepyDubbingTab(QWidget):
                 and mods == Qt.KeyboardModifier.ControlModifier
             ):
                 self.split_paragraph_at_cursor(sid)
+                return
+            if event.key() == Qt.Key.Key_A and mods == Qt.KeyboardModifier.ControlModifier:
+                self.reset_chapter_text_size()
                 return
             QPlainTextEdit.keyPressEvent(edit, event)
 
@@ -1945,6 +1977,7 @@ class SleepyDubbingTab(QWidget):
             self._undo_merge_buttons,
             self._up_buttons,
             self._down_buttons,
+            self._size_sliders,
             self._has_record,
             self._baseline,
             self._sent_text,
