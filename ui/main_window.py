@@ -6773,7 +6773,9 @@ class MainWindow(QMainWindow):
         if not cursor.hasSelection():
             cursor = editor.cursorForPosition(pos)
             cursor.select(QTextCursor.SelectionType.WordUnderCursor)
-        word = cursor.selectedText().strip()
+        word = cursor.selectedText().replace("\u2029", " ").strip().strip("\"'«»“”„‟‘’‹›`").strip()
+        if not re.fullmatch(r"[A-Za-zÀ-ÖØ-öø-ÿ]+(?:['’][A-Za-zÀ-ÖØ-öø-ÿ]+)?", word):
+            word = ""
 
         menu = editor.createStandardContextMenu()
         menu.addSeparator()
@@ -6781,7 +6783,7 @@ class MainWindow(QMainWindow):
         import re
         add_action.setEnabled(
             self._dub_spell_lang == "it"
-            and bool(re.fullmatch(r"[A-Za-zÀ-ÖØ-öø-ÿ']+", word))
+            and bool(word)
             and word.casefold() not in _SpellHighlighter._custom_words
         )
         chosen = menu.exec(editor.viewport().mapToGlobal(pos))

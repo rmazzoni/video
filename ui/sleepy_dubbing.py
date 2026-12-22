@@ -305,6 +305,17 @@ def _chapter_audio_filename(number: int, title: str) -> str:
     return f"{int(number):02d}_{safe}.mp3"
 
 
+_DICTIONARY_EDGE = "\"'«»“”„‟‘’‹›`"
+
+
+def dictionary_word(text: str) -> str:
+    """Return the dictionary word inside a selection, ignoring wrapping quotes."""
+    raw = str(text or "").replace("\u2029", " ").strip().strip(_DICTIONARY_EDGE).strip()
+    if re.fullmatch(r"[A-Za-zÀ-ÖØ-öø-ÿ]+(?:['’][A-Za-zÀ-ÖØ-öø-ÿ]+)?", raw):
+        return raw
+    return ""
+
+
 def _yaml_entry(existing: dict, scene_id: int) -> dict:
     if not isinstance(existing, dict):
         return {}
@@ -3415,7 +3426,7 @@ class SleepyDubbingTab(QWidget):
         if not cursor.hasSelection():
             cursor = editor.cursorForPosition(pos)
             cursor.select(QTextCursor.SelectionType.WordUnderCursor)
-        word = cursor.selectedText().strip()
+        word = dictionary_word(cursor.selectedText())
         menu = editor.createStandardContextMenu()
         scene_id = next((sid for sid, edit in self._editors.items() if edit is editor), None)
         start_chapter = None
@@ -3435,7 +3446,7 @@ class SleepyDubbingTab(QWidget):
         add_action = menu.addAction(f'Add "{word}" to Dictionary' if word else "Add to Dictionary")
         add_action.setEnabled(
             self._spell_lang == "it"
-            and bool(re.fullmatch(r"[A-Za-zÀ-ÖØ-öø-ÿ']+", word))
+            and bool(word)
             and word.casefold() not in _SpellHighlighter._custom_words
         )
         chosen = menu.exec(editor.viewport().mapToGlobal(pos))

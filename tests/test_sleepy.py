@@ -1699,6 +1699,39 @@ class SleepyPanelTests(unittest.TestCase):
         panel.deleteLater()
         app.processEvents()
 
+    def test_dictionary_word_ignores_a_following_quote(self):
+        from ui.sleepy_dubbing import dictionary_word
+
+        self.assertEqual(dictionary_word("Mazzoni"), "Mazzoni")
+        self.assertEqual(dictionary_word('Mazzoni"'), "Mazzoni")
+        self.assertEqual(dictionary_word("Mazzoni»"), "Mazzoni")
+        self.assertEqual(dictionary_word("«Mazzoni»"), "Mazzoni")
+        self.assertEqual(dictionary_word('"Mazzoni"'), "Mazzoni")
+        self.assertEqual(dictionary_word("l'ora"), "l'ora")
+        self.assertEqual(dictionary_word("Mazzoni Rossi"), "")
+
+        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+        from PyQt6.QtGui import QTextCursor
+        from PyQt6.QtWidgets import QApplication, QPlainTextEdit
+
+        app = QApplication.instance() or QApplication([])
+        editor = QPlainTextEdit()
+        editor.setPlainText("Disse «Mazzoni» ieri.")
+        cursor = QTextCursor(editor.document())
+        cursor.setPosition(editor.toPlainText().index("Mazzoni") + 2)
+        cursor.select(QTextCursor.SelectionType.WordUnderCursor)
+        self.assertEqual(cursor.selectedText(), "«Mazzoni»")
+        self.assertEqual(dictionary_word(cursor.selectedText()), "Mazzoni")
+        editor.setPlainText('Disse "Mazzoni" ieri.')
+        cursor = editor.textCursor()
+        start = editor.toPlainText().index("Mazzoni")
+        cursor.setPosition(start)
+        cursor.setPosition(start + len('Mazzoni"'), QTextCursor.MoveMode.KeepAnchor)
+        self.assertEqual(cursor.selectedText(), 'Mazzoni"')
+        self.assertEqual(dictionary_word(cursor.selectedText()), "Mazzoni")
+        editor.deleteLater()
+        app.processEvents()
+
     def test_leaving_a_paragraph_editor_saves_the_modified_text(self):
         os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
         import yaml
