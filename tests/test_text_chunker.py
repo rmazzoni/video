@@ -53,9 +53,9 @@ class SplitterTests(unittest.TestCase):
 
     def test_semicolon_and_ellipsis_are_sentence_breaks(self):
         pieces = split_paragraph("Prima parte qui; seconda parte qui. Aspetta… poi riprende.")
-        self.assertEqual([kind for _text, kind in pieces], ["sentence", "sentence", "sentence", "end"])
-        self.assertEqual(pieces[0][0], "Prima parte qui;")
-        self.assertEqual(pieces[2][0], "Aspetta…")
+        self.assertEqual([kind for _text, kind in pieces], ["sentence", "sentence", "end"])
+        self.assertEqual(pieces[0][0], "Prima parte qui; seconda parte qui.")
+        self.assertEqual(pieces[1][0], "Aspetta…")
 
     def test_abbreviations_and_decimals_stay_inside_the_sentence(self):
         names = (
@@ -140,7 +140,7 @@ class SplitterTests(unittest.TestCase):
         self.assertGreater(len(pieces), 1)
         self.assertEqual(pieces[0][1], "clause")
         self.assertFalse(pieces[0][0].endswith(","))
-        self.assertNotIn(pieces[0][0][-1], ",:—–")
+        self.assertNotIn(pieces[0][0][-1], ",;:—–")
         self.assertTrue(pieces[-1][0].endswith("."))
 
     def test_an_early_comma_does_not_leave_an_orphan(self):

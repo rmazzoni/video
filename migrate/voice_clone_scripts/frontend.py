@@ -282,6 +282,7 @@ def _normalize_it(text, glossary=None):
     # Parentheses are read as style instructions. Unwrap, then drop the double mark.
     t = re.sub(r"\s*\(([^)]*)\)", r", \1,", t)
     t = t.replace("«", '"').replace("»", '"')
+    t = t.replace(";", ",")
     t = _collapse_punctuation(t)
     return re.sub(r"\s+", " ", t).strip()
 
@@ -325,6 +326,7 @@ def _normalize_en(text):
     t = re.sub(r"\d[\d.,]*", lambda m: _say(m.group(0), lang), t)
     t = re.sub(r"\s*\(([^)]*)\)", r", \1,", t)
     t = t.replace("«", '"').replace("»", '"')
+    t = t.replace(";", ",")
     t = _collapse_punctuation(t)
     return re.sub(r"\s+", " ", t).strip()
 

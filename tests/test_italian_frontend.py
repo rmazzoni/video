@@ -122,7 +122,8 @@ class ItalianNormalizeTests(unittest.TestCase):
         spoken = self.norm("(come il MEDEF), hanno", {"MEDEF": "medef"})
         self.assertEqual(spoken, ", come il medef, hanno")
         self.assertNotIn(",,", spoken)
-        self.assertEqual(self.norm("Vede (nota) ; poi."), "Vede, nota; poi.")
+        self.assertEqual(self.norm("Vede (nota) ; poi."), "Vede, nota, poi.")
+        self.assertNotIn(";", self.norm("Vede (nota) ; poi."))
         self.assertEqual(self.norm("Fine (nota)."), "Fine, nota.")
 
     def test_a_real_punto_in_the_sentence_stays(self):

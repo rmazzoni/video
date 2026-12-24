@@ -35,7 +35,7 @@ _COMMA_CONJUNCTIONS = (
 _BARE_CONJUNCTIONS = (
     "ma", "però", "pero", "quindi", "perché", "perche", "mentre", "oppure", "e",
 )
-_TERMINATORS = set(".!?…;")
+_TERMINATORS = set(".!?…")
 
 Chunk = Tuple[str, str]
 
@@ -342,7 +342,7 @@ def _split_clauses(text: str, max_words: int) -> List[str]:
     right = cleaned[cut:].strip()
     # The cut keeps the comma or dash on the left. The model reads that
     # dangling mark as "punto", so an internal piece does not carry it.
-    left = left.rstrip(",:—– ")
+    left = left.rstrip(",;:—– ")
     if not left or not right:
         return [cleaned]
     if len(left.split()) >= len(cleaned.split()) or len(right.split()) >= len(cleaned.split()):
