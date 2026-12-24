@@ -23,6 +23,7 @@ from narration.voxcpm_voice import (
     LORA_DIR,
     MODEL_DIR,
     POLISH_FILTER,
+    POLISH_PREFILTER,
     polish_apply_filter,
     REF_TEXT,
     REF_WAV,
@@ -350,16 +351,15 @@ class ItalianVoiceContractTests(unittest.TestCase):
 class PolishAndPauseTests(unittest.TestCase):
     def test_polish_filter_is_the_broadcast_chain(self):
         self.assertIn("highpass=f=80", POLISH_FILTER)
-        self.assertIn("equalizer=f=4000:t=q:w=1.2:g=2.5", POLISH_FILTER)
-        self.assertIn("treble=g=1.5:f=10000", POLISH_FILTER)
         self.assertIn(
             "acompressor=threshold=-18dB:ratio=3:attack=10:release=120:knee=4",
             POLISH_FILTER,
         )
         self.assertIn("loudnorm=I=-15:TP=-1.5:LRA=9", POLISH_FILTER)
         self.assertLess(POLISH_FILTER.index("highpass=f=80"), POLISH_FILTER.index("acompressor="))
-        self.assertLess(POLISH_FILTER.index("treble=g=1.5:f=10000"), POLISH_FILTER.index("acompressor="))
         self.assertLess(POLISH_FILTER.index("acompressor="), POLISH_FILTER.index("loudnorm="))
+        self.assertNotIn("equalizer=f=4000", POLISH_FILTER)
+        self.assertNotIn("treble=g=1.5:f=10000", POLISH_FILTER)
         from narration.voxcpm_voice import polish_audio_file
         self.assertTrue(callable(polish_audio_file))
         polished = mp3_ffmpeg_args("in.wav", "out.mp3", polish=True)
@@ -385,6 +385,14 @@ class PolishAndPauseTests(unittest.TestCase):
         self.assertNotIn("acompressor", raw)
         self.assertNotIn("highpass", raw)
         self.assertNotIn("-af", raw)
+
+    def test_polish_prefilter_keeps_highpass_and_compressor_without_eq_boosts(self):
+        self.assertIn("highpass=f=80", POLISH_PREFILTER)
+        self.assertIn("acompressor", POLISH_PREFILTER)
+        self.assertNotIn("4000", POLISH_PREFILTER)
+        self.assertNotIn("10000", POLISH_PREFILTER)
+        self.assertNotIn("equalizer=", POLISH_PREFILTER)
+        self.assertNotIn("treble=", POLISH_PREFILTER)
 
     def test_paragraph_gap_is_between_scenes_and_not_after_the_last(self):
         # The player has already advanced the index past the paragraph that just finished.

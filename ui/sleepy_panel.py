@@ -812,8 +812,7 @@ class SleepyPanel(QWidget):
 
         self._vox_polish = QCheckBox("Voice polish (EQ + loudness)")
         self._vox_polish.setToolTip(
-            "High-pass at 80 Hz, a light presence lift, a gentle compressor, "
-            "and -15 LUFS on each Italian paragraph."
+            "High-pass at 80 Hz, gentle leveling, and -15 LUFS on each Italian paragraph."
         )
         self._vox_polish.blockSignals(True)
         self._vox_polish.setChecked(_pref_bool("voice_polish", True))

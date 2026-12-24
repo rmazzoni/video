@@ -44,12 +44,10 @@ CFG_VALUE = 2.0
 STEPS = 15
 SEED = 1234
 
-# Clear the mud, lift the presence, tame short-line peaks, then bring the
-# paragraph to -15 LUFS. Off leaves the raw recording.
+# Flat EQ: high-pass, gentle compression, peak leveling, -15 LUFS loudnorm.
+# Off leaves the raw recording.
 POLISH_PREFILTER = (
     "highpass=f=80,"
-    "equalizer=f=4000:t=q:w=1.2:g=2.5,"
-    "treble=g=1.5:f=10000,"
     "acompressor=threshold=-18dB:ratio=3:attack=10:release=120:knee=4"
 )
 POLISH_LOUDNORM = "loudnorm=I=-15:TP=-1.5:LRA=9"
