@@ -611,6 +611,10 @@ class SleepyDubbingTab(QWidget):
         self._pause_timer = QTimer(self)
         self._pause_timer.setSingleShot(True)
         self._pause_timer.timeout.connect(self._advance_playback)
+        self._play_watch = QTimer(self)
+        self._play_watch.setInterval(200)
+        self._play_watch.timeout.connect(self._recover_stopped_playback)
+        self._play_switching = False
         self._gpu_held = False
         self._play_sid = None
         self._warm_thread: threading.Thread | None = None
@@ -1406,6 +1410,7 @@ class SleepyDubbingTab(QWidget):
             self._apply_card_state(sid)
             self._update_save_btn()
             self._update_dub_btn()
+            self._recover_stopped_playback()
 
         def _on_focus(event, sid=scene_id, edit=editor):
             self._select_scene(sid)
@@ -1414,6 +1419,7 @@ class SleepyDubbingTab(QWidget):
         def _on_blur(event, edit=editor):
             QPlainTextEdit.focusOutEvent(edit, event)
             self._save_after_edit()
+            self._recover_stopped_playback()
 
         def _on_key(event, sid=scene_id, edit=editor):
             mods = event.modifiers() & ~Qt.KeyboardModifier.KeypadModifier
@@ -3101,6 +3107,8 @@ class SleepyDubbingTab(QWidget):
             and os.path.isfile(path)
             and os.path.getsize(path) > 0
         ):
+            if getattr(self, "_play_queue", None):
+                self.stop_playback()
             self._status.setText(f"Playing paragraph {scene_id}.")
             self._play_file(path)
             return
@@ -3719,12 +3727,8 @@ class SleepyDubbingTab(QWidget):
             return
         self._play_queue = queue
         self._play_index = 0
-        self._play_btn.setText("⏹ Stop")
-        try:
-            self._play_btn.clicked.disconnect()
-        except Exception:
-            pass
-        self._play_btn.clicked.connect(self.stop_playback)
+        self._set_play_button_active()
+        self._play_watch.start()
         self._advance_playback()
 
     def _advance_playback(self) -> None:
@@ -3744,8 +3748,63 @@ class SleepyDubbingTab(QWidget):
             pass
         self._play_file(path, chain=True)
 
+    def _set_play_button_active(self) -> None:
+        self._play_btn.setText("⏹ Stop")
+        try:
+            self._play_btn.clicked.disconnect()
+        except Exception:
+            pass
+        self._play_btn.clicked.connect(self.stop_playback)
+
+    def _set_play_button_idle(self) -> None:
+        self._play_btn.setText("▶ Play")
+        try:
+            self._play_btn.clicked.disconnect()
+        except Exception:
+            pass
+        self._play_btn.clicked.connect(self.play_from_current)
+
+    def _playback_running(self) -> bool:
+        if self._play_switching or self._pause_timer.isActive():
+            return True
+        player = self._full_player
+        if player is None:
+            return False
+        if player.playbackState() == QMediaPlayer.PlaybackState.PlayingState:
+            return True
+        return player.mediaStatus() in (
+            QMediaPlayer.MediaStatus.LoadingMedia,
+            QMediaPlayer.MediaStatus.BufferingMedia,
+            QMediaPlayer.MediaStatus.StalledMedia,
+        )
+
+    def _recover_stopped_playback(self) -> None:
+        """Put Play back when sequential playback is no longer running."""
+        queue = getattr(self, "_play_queue", None) or []
+        if not queue:
+            self._play_watch.stop()
+            if self._play_btn.text() != "▶ Play":
+                self._set_play_button_idle()
+            return
+        if self._playback_running():
+            return
+        # The end-of-clip handler starts the pause or the next file on this
+        # same turn. Check again after that handler has had a chance to run.
+        QTimer.singleShot(50, self._finish_or_recover_playback)
+
+    def _finish_or_recover_playback(self) -> None:
+        if not getattr(self, "_play_queue", None):
+            if self._play_btn.text() != "▶ Play":
+                self._set_play_button_idle()
+            return
+        if self._playback_running():
+            return
+        self.stop_playback()
+
     def _play_file(self, path: str, chain: bool = False) -> None:
         if not path or not os.path.isfile(path):
+            if chain:
+                self.stop_playback()
             return
         if self._full_player is None:
             self._full_player = QMediaPlayer(self)
@@ -3756,30 +3815,43 @@ class SleepyDubbingTab(QWidget):
             self._full_player.playbackStateChanged.disconnect(self._on_playback_state)
         except Exception:
             pass
-        if chain:
-            self._full_player.playbackStateChanged.connect(self._on_playback_state)
         # A redub replaces the same scene file. The player keeps the previous
         # audio unless the source is cleared before the new file is set.
-        self._full_player.stop()
-        self._full_player.setSource(QUrl())
-        self._full_player.setSource(QUrl.fromLocalFile(os.path.abspath(path)))
-        self._full_player.play()
+        # Disconnect first: stop() reports StoppedState, and that must not
+        # advance the queue while the next file is being opened.
+        self._play_switching = True
+        try:
+            self._full_player.stop()
+            self._full_player.setSource(QUrl())
+            self._full_player.setSource(QUrl.fromLocalFile(os.path.abspath(path)))
+            if chain:
+                self._full_player.playbackStateChanged.connect(self._on_playback_state)
+            self._full_player.play()
+        finally:
+            self._play_switching = False
 
     def _release_player(self) -> None:
         """Drop the open scene file so the next dub can replace it."""
         self._pause_timer.stop()
+        self._play_watch.stop()
         player = self._full_player
-        if player is None:
-            return
-        try:
-            player.playbackStateChanged.disconnect(self._on_playback_state)
-        except Exception:
-            pass
-        player.stop()
-        player.setSource(QUrl())
+        if player is not None:
+            try:
+                player.playbackStateChanged.disconnect(self._on_playback_state)
+            except Exception:
+                pass
+            player.stop()
+            player.setSource(QUrl())
+        if getattr(self, "_play_queue", None) or self._play_btn.text() != "▶ Play":
+            self._play_queue = []
+            self._set_play_button_idle()
 
     def _on_playback_state(self, state) -> None:
+        if self._play_switching:
+            return
         if state != QMediaPlayer.PlaybackState.StoppedState:
+            return
+        if not getattr(self, "_play_queue", None):
             return
         from narration.paragraph_join import pause_before_next_ms
         wait = pause_before_next_ms(
@@ -3794,6 +3866,7 @@ class SleepyDubbingTab(QWidget):
 
     def stop_playback(self) -> None:
         self._pause_timer.stop()
+        self._play_watch.stop()
         if self._full_player is not None:
             try:
                 self._full_player.playbackStateChanged.disconnect(self._on_playback_state)
@@ -3801,10 +3874,5 @@ class SleepyDubbingTab(QWidget):
                 pass
             self._full_player.stop()
         self._play_queue = []
-        self._play_btn.setText("▶ Play")
-        try:
-            self._play_btn.clicked.disconnect()
-        except Exception:
-            pass
-        self._play_btn.clicked.connect(self.play_from_current)
+        self._set_play_button_idle()
         self._status.setText("Playback stopped.")

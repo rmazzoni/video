@@ -1770,6 +1770,90 @@ class SleepyPanelTests(unittest.TestCase):
         panel.deleteLater()
         app.processEvents()
 
+    def test_play_button_returns_to_play_after_edit_if_audio_stops(self):
+        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+        import subprocess
+        from PyQt6.QtCore import QUrl
+        from PyQt6.QtTest import QTest
+        from PyQt6.QtWidgets import QApplication
+        from ui.pipeline_controller import PipelineController
+        from ui.sleepy_panel import SleepyPanel
+
+        app = QApplication.instance() or QApplication([])
+        panel = SleepyPanel(PipelineController())
+        dubbing = panel._dubbing
+        with tempfile.TemporaryDirectory() as folder:
+            audio = os.path.join(folder, "output", "audio")
+            os.makedirs(audio, exist_ok=True)
+            for name in ("scene_001.mp3", "scene_002.mp3"):
+                subprocess.run(
+                    [
+                        "ffmpeg", "-y", "-f", "lavfi",
+                        "-i", "sine=frequency=440:duration=1.2",
+                        "-q:a", "9", os.path.join(audio, name),
+                    ],
+                    check=True,
+                    capture_output=True,
+                )
+            Path(os.path.join(folder, "output", "scenes.yaml")).write_text(
+                "scenes:\n"
+                "- {id: 1, text: Prima frase.}\n"
+                "- {id: 2, text: Seconda frase.}\n",
+                encoding="utf-8",
+            )
+            Path(os.path.join(folder, "output", "dubbing.yaml")).write_text(
+                "1:\n"
+                "  original: Prima frase.\n"
+                "  dubbed: Prima frase.\n"
+                "  spoken: Prima frase.\n"
+                "  spoken_voice: Italian\n"
+                "2:\n"
+                "  original: Seconda frase.\n"
+                "  dubbed: Seconda frase.\n"
+                "  spoken: Seconda frase.\n"
+                "  spoken_voice: Italian\n",
+                encoding="utf-8",
+            )
+            panel._project = folder
+            panel.resize(1100, 700)
+            panel.show()
+            dubbing.load_from_scenes()
+            app.processEvents()
+            dubbing._select_scene(1)
+            dubbing.play_from_current()
+            QTest.qWait(250)
+            app.processEvents()
+            self.assertEqual(dubbing._play_btn.text(), "⏹ Stop")
+            editor = dubbing._editors[1]
+            editor.setFocus()
+            editor.insertPlainText(" x")
+            app.processEvents()
+            self.assertEqual(dubbing._play_btn.text(), "⏹ Stop")
+            player = dubbing._full_player
+            try:
+                player.playbackStateChanged.disconnect(dubbing._on_playback_state)
+            except Exception:
+                pass
+            dubbing._pause_timer.stop()
+            player.stop()
+            editor.insertPlainText("y")
+            app.processEvents()
+            QTest.qWait(120)
+            app.processEvents()
+            self.assertEqual(dubbing._play_btn.text(), "▶ Play")
+            self.assertEqual(dubbing._play_queue, [])
+            dubbing.play_from_current()
+            QTest.qWait(250)
+            app.processEvents()
+            self.assertEqual(dubbing._play_btn.text(), "⏹ Stop")
+            dubbing.stop_playback()
+            if dubbing._full_player is not None:
+                dubbing._full_player.stop()
+                dubbing._full_player.setSource(QUrl())
+            app.processEvents()
+        panel.deleteLater()
+        app.processEvents()
+
     def test_dictionary_word_ignores_a_following_quote(self):
         from ui.sleepy_dubbing import dictionary_word
 
